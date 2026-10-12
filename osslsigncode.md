@@ -44,7 +44,7 @@ osslsigncode - Authenticode signing, timestamping, extraction, attachment, remov
 
 `osslsigncode` `attach-signature`
 `-sigin` *signature*
-[`-h` *digest*] [`-nest`] [`-add-msi-dse`]
+[`-h` *digest*] [`-nest`] [`-skip-verify`] [`-add-msi-dse`]
 `-in` *input* `-out` *output*
 
 `osslsigncode` `extract-signature`
@@ -138,6 +138,12 @@ Attach a detached PKCS#7 signature to an input file.
 
 With `-nest`, the new signature is attached as a nested signature instead of
 replacing the primary one, if the file format supports nested signatures.
+
+The output file is then read back to check that its digest matches the
+attached signature.  For PE files, this digest is already verified while the
+output file is written; with `-skip-verify`, the output file is not read back
+when the attached signature has a single signer, no page hashes and no nested
+signatures, and is not attached with `-nest`.
 
 ## `extract-signature`
 
@@ -279,6 +285,12 @@ build.
 
 `-pem`  
 : Write PKCS#7 output in PEM format instead of DER.
+
+`-skip-verify`  
+: For `attach-signature` on PE files, do not read the output file back to
+  check its digest, which was already verified while writing it.  Ignored,
+  with a warning, unless the attached signature has a single signer, no page
+  hashes and no nested signatures, and is not attached with `-nest`.
 
 ## Timestamping and network options
 

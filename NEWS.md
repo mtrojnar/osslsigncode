@@ -22,6 +22,8 @@
   Security Lab for reporting the issue)
 - fixed excessive CPU use when parsing malformed MSI sector chains and
   incorrect rejection of valid chains that link to sector 0
+- added the "-skip-verify" option to attach-signature to avoid reading back
+  a PE output file whose digest was already verified while writing it
 
 ### 2.16 (2026.11.13)
 
