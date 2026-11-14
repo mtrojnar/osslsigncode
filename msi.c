@@ -809,7 +809,7 @@ static const u_char *sector_offset_to_address(MSI_FILE *msi, uint32_t sector, ui
     /* the header occupies the first sector */
     uint64_t pos = ((uint64_t)sector + 1) * msi->m_sectorSize + offset;
 
-    if (sector >= MAXREGSECT || offset >= msi->m_sectorSize
+    if (sector > MAXREGSECT || offset >= msi->m_sectorSize
         || len > msi->m_sectorSize - offset || pos + len > msi->m_bufferLen) {
         fprintf(stderr, "Corrupted file\n");
         return NULL; /* FAILED */
@@ -822,8 +822,15 @@ static uint32_t get_fat_sector_location(MSI_FILE *msi, uint32_t fatSectorNumber)
     uint32_t entriesPerSector, difatSectorLocation, fatSectorLocation;
     const u_char *address;
 
+    /* Reject numbers the header does not account for before walking the DIFAT
+     * chain: a corrupt sector reference can otherwise be as large as 0xFFFFFFFF,
+     * which made the subtraction loop below iterate millions of times. */
+    if (fatSectorNumber >= msi->m_hdr->numFATSector) {
+        fprintf(stderr, "Invalid FAT sector number 0x%08X\n", fatSectorNumber);
+        return NOSTREAM; /* FAILED */
+    }
     if (fatSectorNumber < DIFAT_IN_HEADER) {
-        return LE_UINT32(msi->m_hdr->headerDIFAT[fatSectorNumber]);
+        fatSectorLocation = LE_UINT32(msi->m_hdr->headerDIFAT[fatSectorNumber]);
     } else {
         fatSectorNumber -= DIFAT_IN_HEADER;
         entriesPerSector = msi->m_sectorSize / 4 - 1;
@@ -843,12 +850,12 @@ static uint32_t get_fat_sector_location(MSI_FILE *msi, uint32_t fatSectorNumber)
             return NOSTREAM; /* FAILED */
         }
         fatSectorLocation = GET_UINT32_LE(address);
-        if (fatSectorLocation == 0 || fatSectorLocation >= FREESECT) {
-            fprintf(stderr, "Get corrupted sector location 0x%08X\n", fatSectorLocation);
-            return NOSTREAM; /* FAILED */
-        }
-        return fatSectorLocation;
     }
+    if (fatSectorLocation > MAXREGSECT) {
+        fprintf(stderr, "Get corrupted sector location 0x%08X\n", fatSectorLocation);
+        return NOSTREAM; /* FAILED */
+    }
+    return fatSectorLocation;
 }
 
 /* Lookup FAT */
@@ -869,7 +876,8 @@ static uint32_t get_next_sector(MSI_FILE *msi, uint32_t sector)
         return NOSTREAM; /* FAILED */
     }
     nextSectorLocation = GET_UINT32_LE(address);
-    if (nextSectorLocation == 0 || nextSectorLocation >= FREESECT) {
+    /* A next sector is required here, so ENDOFCHAIN is not a valid location. */
+    if (nextSectorLocation > MAXREGSECT) {
         fprintf(stderr, "Get corrupted sector location 0x%08X\n", nextSectorLocation);
         return NOSTREAM; /* FAILED */
     }
@@ -898,7 +906,7 @@ static int locate_final_sector(MSI_FILE *msi, uint32_t sector, uint32_t offset, 
  */
 static const u_char *mini_sector_offset_to_address(MSI_FILE *msi, uint32_t sector, uint32_t offset, uint32_t len)
 {
-    if (sector >= MAXREGSECT || offset >= msi->m_minisectorSize ||
+    if (sector > MAXREGSECT || offset >= msi->m_minisectorSize ||
             (msi->m_bufferLen - offset) / msi->m_minisectorSize <= sector) {
         fprintf(stderr, "Corrupted file\n");
         return NULL; /* FAILED */
@@ -961,7 +969,7 @@ static uint32_t get_next_mini_sector(MSI_FILE *msi, uint32_t miniSector)
         return NOSTREAM; /* FAILED */
     }
     nextMiniSectorLocation = GET_UINT32_LE(address);
-    if (nextMiniSectorLocation == 0 || nextMiniSectorLocation >= FREESECT) {
+    if (nextMiniSectorLocation > MAXREGSECT) {
         fprintf(stderr, "Get corrupted sector location 0x%08X\n", nextMiniSectorLocation);
         return NOSTREAM; /* FAILED */
     }
@@ -1003,6 +1011,8 @@ static int read_mini_stream(MSI_FILE *msi, uint32_t sector, uint32_t offset, cha
         memcpy(buffer, address, copylen);
         buffer += copylen;
         len -= copylen;
+        if (len == 0)
+            break; /* the last mini sector of the stream has been read */
         sector = get_next_mini_sector(msi, sector);
         if (sector == NOSTREAM) {
             fprintf(stderr, "Failed to get a next mini sector\n");

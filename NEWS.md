@@ -13,6 +13,8 @@
   Distribution Points, but none with an http:// URL, so its revocation
   status is not checked online (thanks to SecBuddyF of Tencent Keen
   Security Lab for reporting the issue)
+- fixed excessive CPU use when parsing malformed MSI sector chains and
+  incorrect rejection of valid chains that link to sector 0
 
 ### 2.16 (2026.11.13)
 

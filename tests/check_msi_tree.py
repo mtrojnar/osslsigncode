@@ -32,7 +32,17 @@ TREES = {
     # an invalid file with two adjacent DigitalSignature streams,
     # which must both be replaced or removed
     "duplicate_signature": ["a", SIGNATURES[0], SIGNATURES[0], "b"],
+    # The mini stream spans two regular sectors, and its only stream spans
+    # several mini sectors. Both chains link backward to sector 0.
+    "zero_links": ["multi_sector"],
 }
+
+
+def stream_data(path: str) -> bytes:
+    """Return the payload for a stream in a fixture."""
+    if path == "multi_sector":
+        return bytes(range(256)) * 2 + b"tail"
+    return f"data of {path}".encode()
 
 
 def expected(tree: list, prefix: str = "") -> dict:
@@ -42,7 +52,7 @@ def expected(tree: list, prefix: str = "") -> dict:
         if node in SIGNATURES:
             continue  # replaced or removed by osslsigncode
         if isinstance(node, str):
-            paths[prefix + node] = f"data of {prefix}{node}".encode()
+            paths[prefix + node] = stream_data(prefix + node)
         else:
             paths[prefix + node[0] + "/"] = None
             paths.update(expected(node[1], prefix + node[0] + "/"))
@@ -57,7 +67,7 @@ def flatten(tree: list) -> list:
     def add(node, prefix: str) -> int:
         index = len(nodes)
         if isinstance(node, str):
-            nodes.append([node, STREAM, [], f"data of {prefix}{node}".encode()])
+            nodes.append([node, STREAM, [], stream_data(prefix + node)])
         else:
             nodes.append([node[0], STORAGE, [], b""])
             nodes[index][2] = [add(child, f"{prefix}{node[0]}/") for child in node[1]]
@@ -67,7 +77,7 @@ def flatten(tree: list) -> list:
     return nodes
 
 
-def dir_entries(nodes: list, streams: list, ministream: tuple) -> bytes:
+def dir_entries(nodes: list, stream_starts: dict, ministream: tuple) -> bytes:
     """Return the directory entries, the root entry holds the mini stream
     given by its first sector and its length."""
     # link the children of each storage as a list of right siblings
@@ -79,7 +89,7 @@ def dir_entries(nodes: list, streams: list, ministream: tuple) -> bytes:
         if kind == ROOT:
             location = struct.pack("<IQ", *ministream)
         elif kind == STREAM:
-            location = struct.pack("<IQ", streams.index(index), len(data))
+            location = struct.pack("<IQ", stream_starts[index], len(data))
         else:
             location = bytes(12)
         encoded = (name + "\0").encode("utf-16le")
@@ -90,40 +100,59 @@ def dir_entries(nodes: list, streams: list, ministream: tuple) -> bytes:
     return entries
 
 
-def make(path: str, tree: list) -> None:
+def add_chain(sectors: list, fat: list, size: int, data: bytes, reverse: bool = False) -> int:
+    """Allocate a chain and return its start sector; reverse its physical order if requested."""
+    if not data:
+        return ENDOFCHAIN
+    chunks = [data[i:i + size].ljust(size, b"\0") for i in range(0, len(data), size)]
+    ids = list(range(len(sectors), len(sectors) + len(chunks)))
+    if reverse:
+        chunks.reverse()
+        ids.reverse()
+    sectors.extend(chunks)
+    fat.extend([ENDOFCHAIN] * len(chunks))
+    for sector, next_sector in zip(ids, ids[1:]):
+        fat[sector] = next_sector
+    return ids[0]
+
+
+def pack_fat(fat: list) -> bytes:
+    """Encode a one-sector FAT or MiniFAT."""
+    if len(fat) > SECTOR_SIZE // 4:
+        raise ValueError("the tree is too large")
+    return struct.pack("<128I", *(fat + [FREESECT] * (SECTOR_SIZE // 4 - len(fat))))
+
+
+def make(path: str, tree: list, zero_links: bool = False) -> None:
     """Write a version 3 compound file with the tree and small streams."""
     nodes = flatten(tree)
-    streams = [index for index, node in enumerate(nodes) if node[1] == STREAM]
-    ministream = b"".join(nodes[i][3].ljust(MINI_SECTOR_SIZE, b"\0") for i in streams)
-    # sector 0: FAT, sector 1: MiniFAT if needed, then the mini stream and the directory
-    fat = [FATSECT] + ([ENDOFCHAIN] if streams else [])
-    chains = []
-    for length in (len(ministream), len(nodes) * 128):
-        first, count = len(fat), -(-length // SECTOR_SIZE)
-        chains.append(first if count else ENDOFCHAIN)
-        if count:
-            fat += [first + i + 1 for i in range(count - 1)] + [ENDOFCHAIN]
-    if len(fat) > SECTOR_SIZE // 4 or len(streams) > SECTOR_SIZE // 4:
-        raise ValueError("the tree is too large")
-    # each stream gets a single mini sector and a single MiniFAT entry
-    if any(len(nodes[i][3]) > MINI_SECTOR_SIZE for i in streams):
-        raise ValueError("a stream is longer than a mini sector")
-    fat += [FREESECT] * (SECTOR_SIZE // 4 - len(fat))
-    minifat = b""
-    if streams:
-        minifat = struct.pack("<128I", *([ENDOFCHAIN] * len(streams)
-                                         + [FREESECT] * (SECTOR_SIZE // 4 - len(streams))))
+    mini_sectors, minifat = [], []
+    stream_starts = {
+        index: add_chain(mini_sectors, minifat, MINI_SECTOR_SIZE, data, reverse=zero_links)
+        for index, (_, kind, _, data) in enumerate(nodes) if kind == STREAM
+    }
+    ministream = b"".join(mini_sectors)
+    # Normally the FAT is at sector 0. For zero_links, put the mini stream there
+    # instead and allocate the FAT after the data, so a chain link can point to 0.
+    sectors, fat = ([], []) if zero_links else ([b""], [FATSECT])
+    mini_start = add_chain(sectors, fat, SECTOR_SIZE, ministream, reverse=zero_links)
+    minifat_start = add_chain(sectors, fat, SECTOR_SIZE, pack_fat(minifat) if minifat else b"")
+    entries = dir_entries(nodes, stream_starts, (mini_start, len(ministream)))
+    dir_start = add_chain(sectors, fat, SECTOR_SIZE, entries)
+    fat_sector = 0
+    if zero_links:
+        fat_sector = len(sectors)
+        sectors.append(b"")
+        fat.append(FATSECT)
+    sectors[fat_sector] = pack_fat(fat)
 
     header = bytes.fromhex("D0CF11E0A1B11AE1") + bytes(16)
     header += struct.pack("<HHHHH", 0x3E, 3, 0xFFFE, 9, 6) + bytes(6)
-    header += struct.pack("<IIIIIIIII", 0, 1, chains[1], 0, 4096,
-                          1 if streams else ENDOFCHAIN, len(minifat) // SECTOR_SIZE, ENDOFCHAIN, 0)
-    header += struct.pack("<109I", 0, *([FREESECT] * 108))
+    header += struct.pack("<IIIIIIIII", 0, 1, dir_start, 0, 4096,
+                          minifat_start, int(bool(minifat)), ENDOFCHAIN, 0)
+    header += struct.pack("<109I", fat_sector, *([FREESECT] * 108))
     with open(path, "wb") as file:
-        file.write(header + struct.pack("<128I", *fat) + minifat)
-        file.write(ministream.ljust(-(-len(ministream) // SECTOR_SIZE) * SECTOR_SIZE, b"\0"))
-        entries = dir_entries(nodes, streams, (chains[0], len(ministream)))
-        file.write(entries.ljust(-(-len(entries) // SECTOR_SIZE) * SECTOR_SIZE, b"\0"))
+        file.write(header + b"".join(sectors))
 
 
 class CompoundFile:
@@ -241,7 +270,7 @@ def main() -> None:
     if len(sys.argv) == 4 and sys.argv[1] in ("make", "check") and sys.argv[3] in TREES:
         tree = TREES[sys.argv[3]]
         if sys.argv[1] == "make":
-            make(sys.argv[2], tree)
+            make(sys.argv[2], tree, zero_links=sys.argv[3] == "zero_links")
         else:
             sys.exit(check(sys.argv[2], tree))
     else:
