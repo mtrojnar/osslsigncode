@@ -329,7 +329,8 @@ if(Python3_FOUND AND NOT cryptography_error)
     # certificates, which make the signature exceed the 4 KiB mini stream
     # cutoff. The invalid "duplicate_signature" tree has two DigitalSignature
     # streams, which must not be kept when signing or removing the signature.
-    foreach(tree "nested" "no_streams" "duplicate_signature")
+    # The "zero_links" case exercises FAT and MiniFAT links to sector 0.
+    foreach(tree IN ITEMS "nested" "no_streams" "duplicate_signature" "zero_links")
         set(tree_file "${FILES}/tree_${tree}")
         add_test(NAME "msi_tree_${tree}_create"
             COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_msi_tree.py"
@@ -397,7 +398,7 @@ if(Python3_FOUND AND NOT cryptography_error)
             "msi_tree_${tree}_verify_resigned")
         set(OUTPUT_FILES ${OUTPUT_FILES} "${tree_file}.msi" "${tree_file}_signed.msi"
             "${tree_file}_removed.msi" "${tree_file}_resigned.msi")
-    endforeach(tree "nested" "no_streams" "duplicate_signature")
+    endforeach()
 
 
 ### Verify signature ###
