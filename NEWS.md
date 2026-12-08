@@ -2,6 +2,13 @@
 
 ### 2.17 (unreleased)
 
+**Security fixes**
+
+- updated the Microsoft CA bundle to exclude roots removed from Microsoft's
+  trust list, including the eMudhra roots and the affected Sectigo AAA
+  Certificate Services certificate; future refreshes check Microsoft's signed
+  AuthRoot list
+
 **Other user-visible changes**
 
 - fixed memory leaks in signature processing, built-in timestamping and

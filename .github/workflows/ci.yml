@@ -31,6 +31,13 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests -p test_release_workflow.py
           sh -n .github/scripts/build-linux-release.sh
+      - name: Test CA bundle generation offline
+        run: |
+          # AuthRoot's legacy PKCS#7 content needs OpenSSL 3.5 or later.
+          docker run --rm --volume "$PWD:/src:ro" --workdir /src \
+            alpine:3.24@sha256:3f4d6b32e26703c6082839234f43769d5046b3ac7c910033911d1e71d8cd630a \
+            sh -ec 'apk add --no-cache python3 openssl cabextract
+                    python3 -B -m unittest discover -s tests -p test_get_code_signing_ca.py'
 
   build:
     strategy:

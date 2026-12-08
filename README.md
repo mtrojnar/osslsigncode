@@ -248,6 +248,26 @@ and then choose the signature from the list, and click on
 Details. You should then be presented with a dialog that says
 amongst other things that "This digital signature is OK".
 
+### Updating the Microsoft CA bundle
+
+**Remove `> code_signing_ca.pem` from existing update commands.** The script now
+writes the bundle itself; shell redirection truncates it before the script runs.
+If that already happened, restore your last known-good bundle before retrying.
+
+Run `python3 get_code_signing_ca.py` from the repository root with `curl`,
+`cabextract`, and OpenSSL 3.5 or later installed. For ongoing updates, schedule
+this command and monitor its exit status. Don't run overlapping updates to the
+same bundle.
+
+The script verifies Microsoft's signed AuthRoot Certificate Trust List (CTL)
+and uses it to filter CCADB's `Included` and `NotBefore` roots. It rejects stale
+or rolled-back lists and only replaces `code_signing_ca.pem` after validating
+all selected certificates. Each PEM block starts after a UTF-8 subject comment.
+
+This limits which roots the bundle trusts. It does not enforce the Microsoft
+Disallowed CTL on intermediates, filter by extended key usage (EKU), or
+reproduce all Windows trust policy.
+
 ## UNAUTHENTICATED BLOBS
 
 The "-addUnauthenticatedBlob" parameter adds a 1024-byte unauthenticated blob
