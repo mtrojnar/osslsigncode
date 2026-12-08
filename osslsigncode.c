@@ -4851,7 +4851,9 @@ static int main_configure(int argc, char **argv, GLOBAL_OPTIONS *options)
         options->https_cafile = get_cafile();
         options->tsa_cafile = get_cafile();
     }
-    for (argc--,argv++; argc >= 1; argc--,argv++) {
+    argc--;
+    argv++;
+    while (argc >= 1) {
         if (!strcmp(*argv, "-in")) {
             if (--argc < 1) {
                 usage(argv0, "all");
@@ -5209,6 +5211,8 @@ static int main_configure(int argc, char **argv, GLOBAL_OPTIONS *options)
             failarg = *argv;
             break;
         }
+        argc--;
+        argv++;
     }
     if (!options->infile && argc > 0) {
         options->infile = *(argv++);
