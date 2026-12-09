@@ -5398,7 +5398,10 @@ static int main_execute(int argc, char **argv)
             DO_EXIT_0("Unable to remove existing signature\n");
         }
         if (ctx->format->update_data_size) {
-            ctx->format->update_data_size(ctx, outdata, NULL);
+            ret = ctx->format->update_data_size(ctx, outdata, NULL);
+            if (ret) {
+                DO_EXIT_0("Unable to update the output file\n");
+            }
         }
         goto skip_signing;
     } else if (options.cmd == CMD_ADD) {
@@ -5496,7 +5499,10 @@ static int main_execute(int argc, char **argv)
         }
     }
     if (ctx->format->update_data_size) {
-        ctx->format->update_data_size(ctx, outdata, p7);
+        ret = ctx->format->update_data_size(ctx, outdata, p7);
+        if (ret) {
+            DO_EXIT_0("Unable to update the output file\n");
+        }
     }
 
 skip_signing:

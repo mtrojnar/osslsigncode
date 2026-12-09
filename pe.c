@@ -57,7 +57,7 @@ static int pe_remove_pkcs7(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
 static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
 static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash);
 static int pe_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
-static void pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
+static int pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
 static void pe_bio_free(BIO *hash, BIO *outdata);
 static void pe_ctx_cleanup(FILE_FORMAT_CTX *ctx);
 static int pe_is_detaching_supported(void);
@@ -88,6 +88,7 @@ static PKCS7 *pe_pkcs7_get_file(char *indata, PE_CTX *pe_ctx);
 static uint64_t pe_checksum_sum(const u_char *data, size_t nwords, uint32_t offset, uint32_t header_size);
 static uint64_t pe_checksum_add(uint64_t sum, const u_char *data, size_t len, uint32_t offset, uint32_t header_size);
 static uint32_t pe_checksum_fold(uint64_t sum, uint32_t offset);
+static int pe_cert_table_size(FILE_FORMAT_CTX *ctx, int len, uint32_t *size);
 static uint32_t pe_calc_realchecksum(FILE_FORMAT_CTX *ctx);
 static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
 static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md);
@@ -413,34 +414,41 @@ static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash)
 static int pe_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
 {
     u_char *p = NULL;
-    int len;       /* signature length */
-    int padlen;    /* signature padding length */
+    int len;          /* signature length */
+    uint32_t size;    /* Certificate Table size, with the header and the padding */
     u_char buf[] = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
     };
 
-    if (((len = i2d_PKCS7(p7, NULL)) <= 0)
+    len = i2d_PKCS7(p7, NULL);
+    if (!pe_cert_table_size(ctx, len, &size)
         || (p = OPENSSL_malloc((size_t)len)) == NULL) {
         fprintf(stderr, "i2d_PKCS memory allocation failed: %d\n", len);
         return 1; /* FAILED */
     }
     i2d_PKCS7(p7, &p);
     p -= len;
-    padlen = len % 8 ? 8 - len % 8 : 0;
-    PUT_UINT32_LE(len + 8 + padlen, buf);
+    PUT_UINT32_LE(size, buf);
     PUT_UINT16_LE(WIN_CERT_REVISION_2_0, buf + 4);
     PUT_UINT16_LE(WIN_CERT_TYPE_PKCS_SIGNED_DATA, buf + 6);
-    BIO_write(outdata, buf, 8);
-    BIO_write(outdata, p, len);
+    if (BIO_write(outdata, buf, 8) != 8 || BIO_write(outdata, p, len) != len) {
+        OPENSSL_free(p);
+        return 1; /* FAILED */
+    }
     /* the zero padding adds nothing to the checksum */
     ctx->pe_ctx->checksum_sum = pe_checksum_add(ctx->pe_ctx->checksum_sum,
         buf, 8, ctx->pe_ctx->fileend, ctx->pe_ctx->header_size);
     ctx->pe_ctx->checksum_sum = pe_checksum_add(ctx->pe_ctx->checksum_sum,
         p, (size_t)len, ctx->pe_ctx->fileend + 8, ctx->pe_ctx->header_size);
     /* pad (with 0's) asn1 blob to 8 byte boundary */
-    if (padlen > 0) {
+    if (size - 8 > (uint32_t)len) {
+        int padlen = (int)(size - 8 - (uint32_t)len);
+
         memset(p, 0, (size_t)padlen);
-        BIO_write(outdata, p, padlen);
+        if (BIO_write(outdata, p, padlen) != padlen) {
+            OPENSSL_free(p);
+            return 1; /* FAILED */
+        }
     }
     OPENSSL_free(p);
     return 0; /* OK */
@@ -453,9 +461,9 @@ static int pe_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
  * [in, out] ctx: structure holds input and output data
  * [out] outdata: outdata file BIO
  * [in] p7: PKCS#7 signature
- * [returns] none
+ * [returns] 1 on error or 0 on success
  */
-static void pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
+static int pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
 {
     uint32_t checksum, outsize = ctx->pe_ctx->fileend;
     u_char buf[] = {
@@ -463,19 +471,22 @@ static void pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
     };
 
     if (p7) {
-        int len = i2d_PKCS7(p7, NULL);
-        int padlen = len % 8 ? 8 - len % 8 : 0;
+        uint32_t size;
         uint32_t sigdir = ctx->pe_ctx->header_size + 152 + ctx->pe_ctx->pe32plus * 16;
 
+        if (!pe_cert_table_size(ctx, i2d_PKCS7(p7, NULL), &size))
+            return 1; /* FAILED */
         /* Update signature position and size */
-        (void)BIO_seek(outdata, sigdir);
+        if (BIO_seek(outdata, sigdir) < 0)
+            return 1; /* FAILED */
         /* Previous file end = signature table start */
         PUT_UINT32_LE(ctx->pe_ctx->fileend, buf);
-        PUT_UINT32_LE(len + 8 + padlen, buf + 4);
-        BIO_write(outdata, buf, 8);
+        PUT_UINT32_LE(size, buf + 4);
+        if (BIO_write(outdata, buf, 8) != 8)
+            return 1; /* FAILED */
         ctx->pe_ctx->checksum_sum = pe_checksum_add(ctx->pe_ctx->checksum_sum,
             buf, 8, sigdir, ctx->pe_ctx->header_size);
-        outsize += (uint32_t)(len + 8 + padlen);
+        outsize += size;
     } /* else CMD_REMOVE */
 
     /*
@@ -483,9 +494,12 @@ static void pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
      * the file is padded to 8 bytes, so no last odd byte is left out.
      */
     checksum = pe_checksum_fold(ctx->pe_ctx->checksum_sum, outsize);
-    (void)BIO_seek(outdata, ctx->pe_ctx->header_size + 88);
+    if (BIO_seek(outdata, ctx->pe_ctx->header_size + 88) < 0)
+        return 1; /* FAILED */
     PUT_UINT32_LE(checksum, buf);
-    BIO_write(outdata, buf, 4);
+    if (BIO_write(outdata, buf, 4) != 4)
+        return 1; /* FAILED */
+    return 0; /* OK */
 }
 
 /*
@@ -586,7 +600,7 @@ static PE_CTX *pe_ctx_get(char *indata, uint32_t filesize)
     /* Since fix for MS Bulletin MS12-024 we can really assume
        that signature should be last part of file */
     if ((sigpos != 0 || siglen != 0) &&
-            (sigpos == 0 || siglen == 0 || sigpos >= filesize || sigpos + siglen != filesize)) {
+            (sigpos == 0 || siglen == 0 || sigpos >= filesize || siglen != filesize - sigpos)) {
         printf("Warning: Ignoring PE signature not at the end of the file\n");
         sigpos = 0;
         siglen = 0;
@@ -684,6 +698,30 @@ static uint32_t pe_checksum_fold(uint64_t sum, uint32_t offset)
 }
 
 /*
+ * Compute the size of a Certificate Table holding one signature, with its
+ * WIN_CERTIFICATE header and the padding to 8 bytes, and check that the signed
+ * file size still fits in 32 bits.
+ * [in] ctx: structure holds input and output data
+ * [in] len: DER signature length
+ * [out] size: Certificate Table size
+ * [returns] 0 on error or 1 on success
+ */
+static int pe_cert_table_size(FILE_FORMAT_CTX *ctx, int len, uint32_t *size)
+{
+    uint64_t total;
+
+    if (len <= 0)
+        return 0; /* FAILED */
+    total = (uint64_t)len + 8 + (len % 8 ? 8 - len % 8 : 0);
+    if (total > UINT32_MAX - ctx->pe_ctx->fileend) {
+        fprintf(stderr, "The signed file would be larger than 4 GB\n");
+        return 0; /* FAILED */
+    }
+    *size = (uint32_t)total;
+    return 1; /* OK */
+}
+
+/*
  * Add data written at a given file offset to a sum of 16-bit words.
  * A byte at an odd file offset is the high byte of its word, so the result
  * does not depend on where the data is split.
@@ -744,8 +782,13 @@ static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
     /* the zeroed CheckSum and Certificate Table fields add nothing to the sum */
     ctx->pe_ctx->checksum_sum = pe_checksum_add(0, indata, len, 0, header_size);
     buf = OPENSSL_malloc(SIZE_64K);
+    if (!buf)
+        return 0; /* FAILED */
     memset(buf, 0, 4);
-    BIO_write(outdata, buf, 4); /* zero out checksum */
+    if (BIO_write(outdata, buf, 4) != 4) { /* zero out checksum */
+        OPENSSL_free(buf);
+        return 0; /* FAILED */
+    }
     i += 4;
     len = 60 + ctx->pe_ctx->pe32plus * 16;
     if (!BIO_write_ex(hash, ctx->options->indata + i, len, &written)
@@ -757,7 +800,10 @@ static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
         indata + i, len, (uint32_t)i, header_size);
     i += 60 + ctx->pe_ctx->pe32plus * 16;
     memset(buf, 0, 8);
-    BIO_write(outdata, buf, 8); /* zero out sigtable offset + pos */
+    if (BIO_write(outdata, buf, 8) != 8) { /* zero out sigtable offset + pos */
+        OPENSSL_free(buf);
+        return 0; /* FAILED */
+    }
     i += 8;
     len = ctx->pe_ctx->fileend - i;
     while (len > 0) {
@@ -776,6 +822,11 @@ static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
     /* pad (with 0's) pe file to 8 byte boundary */
     len = 8 - ctx->pe_ctx->fileend % 8;
     if (len != 8) {
+        if (ctx->pe_ctx->fileend > UINT32_MAX - len) {
+            fprintf(stderr, "The padded file would be larger than 4 GB\n");
+            OPENSSL_free(buf);
+            return 0; /* FAILED */
+        }
         memset(buf, 0, len);
         if (!BIO_write_ex(hash, buf, len, &written) || written != len) {
             OPENSSL_free(buf);
