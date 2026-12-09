@@ -279,15 +279,21 @@ if(Python3_FOUND AND NOT cryptography_error)
     # computation, and verify must not report an invalid checksum.
     # Signing pads the file to 8 bytes, so the signed files have even lengths;
     # the overlay sizes vary the padding and the fill bytes vary the contents.
-    set(checksum_cases "1_255" "3_0" "65537_255" "300001_127")
+    # An "odd" case moves the PE header to an odd offset, so the CheckSum field
+    # spans three 16-bit words of the file.
+    set(checksum_cases "1_255" "3_0" "65537_255" "300001_127" "1_255_odd" "2_0_odd")
     foreach(case ${checksum_cases})
         string(REPLACE "_" ";" case_args ${case})
         list(GET case_args 0 case_size)
         list(GET case_args 1 case_fill)
+        set(case_odd "")
+        if(case MATCHES "_odd$")
+            set(case_odd "odd")
+        endif()
         add_test(NAME "checksum_${case}_create"
             COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_pe_checksum.py"
             "make" "${FILES}/unsigned.exe" "${FILES}/checksum_${case}.exe"
-            ${case_size} ${case_fill})
+            ${case_size} ${case_fill} ${case_odd})
         add_test(NAME "checksum_${case}_sign"
             COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "sign"
             "-pkcs12" "${CERTS}/cert.p12"

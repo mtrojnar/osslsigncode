@@ -643,30 +643,28 @@ static PKCS7 *pe_pkcs7_get_file(char *indata, PE_CTX *pe_ctx)
 }
 
 /*
- * Sum of the 16-bit little-endian words of a data block, excluding the two
- * words of the CheckSum field (header_size + 88 and header_size + 90).
+ * Sum of the 16-bit little-endian words of a data block, excluding the four
+ * bytes of the CheckSum field (header_size + 88 to header_size + 91).
  * [in] data: data block
  * [in] nwords: number of 16-bit words
- * [in] offset: file offset of the first word
+ * [in] offset: file offset of the first word, even
  * [in] header_size: PE header size
  * [returns] sum of the words
  */
 static uint64_t pe_checksum_sum(const u_char *data, size_t nwords, uint32_t offset, uint32_t header_size)
 {
     uint64_t sum = 0;
-    uint32_t pos[2];
+    uint32_t pos = header_size + 88;
     size_t i;
 
     for (i = 0; i < nwords; i++)
         sum += (uint32_t)data[2 * i] | ((uint32_t)data[2 * i + 1] << 8);
-    pos[0] = header_size + 88;
-    pos[1] = header_size + 90;
-    for (i = 0; i < 2; i++) {
-        /* words start at even offsets of the file */
-        if (pos[i] >= offset && (uint64_t)(pos[i] - offset) / 2 < nwords && (pos[i] - offset) % 2 == 0) {
-            const u_char *w = data + (pos[i] - offset);
-            sum -= (uint32_t)w[0] | ((uint32_t)w[1] << 8);
-        }
+    /* with an odd header_size, the CheckSum field spans three words */
+    for (i = 0; i < 4; i++) {
+        uint32_t bytepos = pos + (uint32_t)i;
+
+        if (bytepos >= offset && (bytepos - offset) / 2 < nwords)
+            sum -= (uint32_t)data[bytepos - offset] << ((bytepos % 2) * 8);
     }
     return sum;
 }
