@@ -8,6 +8,11 @@
   trust list, including the eMudhra roots and the affected Sectigo AAA
   Certificate Services certificate; future refreshes check Microsoft's signed
   AuthRoot list
+- fixed revocation checking of signer and timestamp certificate chains, which
+  skipped every CA certificate and accepted signatures issued under a revoked
+  intermediate CA; a missing CRL for a CA certificate is now reported as a
+  warning, and its revocation status is not checked (thanks to SecBuddyF of
+  Tencent Keen Security Lab for reporting the issue)
 
 **Other user-visible changes**
 

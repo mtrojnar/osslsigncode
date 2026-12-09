@@ -1939,6 +1939,8 @@ static int verify_ca_callback(int ok, X509_STORE_CTX *ctx)
     X509 *current_cert = X509_STORE_CTX_get_current_cert(ctx);
     print_cert(current_cert, depth);
     if (!ok) {
+        /* this store never enables CRL checking, so a certificate cannot be
+         * reported as revoked here; verify_crl_callback() has the full guard */
         if (trusted_cert(current_cert, error)) {
             return 1;
         } else if (error == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN) {
@@ -1970,7 +1972,7 @@ static int verify_crl_callback(int ok, X509_STORE_CTX *ctx)
     }
 
     if (!ok) {
-        if (trusted_cert(current_cert, error)) {
+        if (error != X509_V_ERR_CERT_REVOKED && trusted_cert(current_cert, error)) {
             return 1;
         } else if (error == X509_V_ERR_CERT_HAS_EXPIRED) {
             printf("\tWarning: Ignoring \'%s\' error for CRL validation\n",
@@ -1979,6 +1981,9 @@ static int verify_crl_callback(int ok, X509_STORE_CTX *ctx)
         } else if (error == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN) {
             printf("\tError: Certificate not found in local repository: %s\n",
                 X509_verify_cert_error_string(error));
+        } else if (error == X509_V_ERR_UNABLE_TO_GET_CRL && depth > 0) {
+            printf("\tWarning: CA certificate revocation status not checked\n");
+            return 1;
         }
          else {
             printf("\tError: %s\n\n", X509_verify_cert_error_string(error));
@@ -2075,6 +2080,10 @@ static int verify_crl(char *cafile, char *crlfile, STACK_OF(X509_CRL) *crls,
     if (!store)
         goto out;
     if (!x509_store_load_crlfile(store, cafile, crlfile))
+        goto out;
+
+    /* Enable CRL checking for the entire certificate chain */
+    if (!X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK_ALL))
         goto out;
 
     /* initialise an X509_STORE_CTX structure for subsequent use by X509_verify_cert()*/

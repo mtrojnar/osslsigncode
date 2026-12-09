@@ -461,6 +461,61 @@ if(Python3_FOUND AND NOT cryptography_error)
         endforeach(ext ${extensions_all})
     endforeach(file ${files})
 
+    # Verify certificate chain with full CRL coverage
+    foreach(ext ${extensions_all})
+        add_test(NAME "verify_crl_chain_valid_${ext}"
+            COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
+            "-time" "1567296000"
+            "-CAfile" "${CERTS}/CACert.pem"
+            "-CRLfile" "${CERTS}/CAChainCRL.pem"
+            "-ignore-cdp"
+            "-in" "${FILES}/signed.${ext}")
+        set_tests_properties("verify_crl_chain_valid_${ext}" PROPERTIES
+            DEPENDS "signed_${ext}")
+        list(APPEND ALL_TESTS "verify_crl_chain_valid_${ext}")
+
+        # Verify with revoked leaf certificate
+        add_test(NAME "verify_crl_chain_revoked_leaf_${ext}"
+            COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
+            "-time" "1567296000"
+            "-CAfile" "${CERTS}/CACert.pem"
+            "-CRLfile" "${CERTS}/CAChainCRL.pem"
+            "-ignore-cdp"
+            "-in" "${FILES}/revoked.${ext}")
+        set_tests_properties("verify_crl_chain_revoked_leaf_${ext}" PROPERTIES
+            DEPENDS "revoked_${ext}"
+            WILL_FAIL TRUE)
+        list(APPEND ALL_TESTS "verify_crl_chain_revoked_leaf_${ext}")
+
+        # Verify with revoked intermediate CA and non-revoked leaf certificate
+        add_test(NAME "verify_crl_chain_revoked_intermediate_${ext}"
+            COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
+            "-time" "1567296000"
+            "-CAfile" "${CERTS}/CACert.pem"
+            "-CRLfile" "${CERTS}/CAChainRevokedCRL.pem"
+            "-ignore-cdp"
+            "-in" "${FILES}/signed.${ext}")
+        set_tests_properties("verify_crl_chain_revoked_intermediate_${ext}" PROPERTIES
+            DEPENDS "signed_${ext}"
+            WILL_FAIL TRUE)
+        list(APPEND ALL_TESTS "verify_crl_chain_revoked_intermediate_${ext}")
+
+        # Verify a chain with no CRL for the intermediate CA: the signature is
+        # accepted, but the unchecked CA revocation status must be reported
+        add_test(NAME "verify_crl_chain_missing_ca_crl_${ext}"
+            COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
+            "-time" "1567296000"
+            "-CAfile" "${CERTS}/CACert.pem"
+            "-CRLfile" "${CERTS}/CACertCRL.pem"
+            "-ignore-cdp"
+            "-in" "${FILES}/signed.${ext}")
+        set_tests_properties("verify_crl_chain_missing_ca_crl_${ext}" PROPERTIES
+            DEPENDS "signed_${ext}"
+            PASS_REGULAR_EXPRESSION "CA certificate revocation status not checked"
+            FAIL_REGULAR_EXPRESSION "Signature verification: failed")
+        list(APPEND ALL_TESTS "verify_crl_chain_missing_ca_crl_${ext}")
+    endforeach(ext ${extensions_all})
+
     # Verify removed signature
     # "removed" tests are expected to fail
     # "remove-signature" command is unsupported for CAT files

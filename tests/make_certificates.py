@@ -19,6 +19,7 @@ from cryptography.x509 import (
     BasicConstraints,
     Certificate,
     CertificateBuilder,
+    CertificateRevocationList,
     CertificateRevocationListBuilder,
     CRLDistributionPoints,
     CRLNumber,
@@ -67,6 +68,33 @@ date_20180101 = datetime.datetime(2018, 1, 1)
 date_20190101 = datetime.datetime(2019, 1, 1)
 
 PASSWORD='passme'
+
+
+def make_crl(issuer_cert, issuer_key,
+             serial_number=None) -> CertificateRevocationList:
+    """Generate a CRL with an optional revoked certificate"""
+    authority_key = AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
+        issuer_cert.extensions.get_extension_for_class(SubjectKeyIdentifier).value
+    )
+    builder = (
+        CertificateRevocationListBuilder()
+        .issuer_name(issuer_cert.subject)
+        .last_update(date_20190101)
+        .next_update(date_20190101 + datetime.timedelta(days=7300))
+        .add_extension(authority_key, critical=False)
+        .add_extension(CRLNumber(4097), critical=False)
+    )
+    if serial_number is not None:
+        revoked = (
+            RevokedCertificateBuilder()
+            .serial_number(serial_number)
+            .revocation_date(date_20190101)
+            .add_extension(CRLReason(ReasonFlags.superseded), critical=False)
+            .build()
+        )
+        builder = builder.add_revoked_certificate(revoked)
+
+    return builder.sign(issuer_key, SHA256())
 
 
 class X509Extensions():
@@ -376,29 +404,9 @@ class LeafCertificate(X509Extensions):
 
         return cert
 
-    def revoke_cert(self, serial_number, file_name) -> None:
+    def revoke_cert(self, serial_number, file_name) -> CertificateRevocationList:
         """Revoke a certificate"""
-        revoked = (
-            RevokedCertificateBuilder()
-            .serial_number(serial_number)
-            .revocation_date(date_20190101)
-            .add_extension(CRLReason(ReasonFlags.superseded), critical=False)
-            .build()
-        )
-        # Generate CRL
-        authority_key = AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
-            self.issuer_cert.extensions.get_extension_for_class(SubjectKeyIdentifier).value
-        )
-        crl = (
-            CertificateRevocationListBuilder()
-            .issuer_name(self.issuer_cert.subject)
-            .last_update(date_20190101)
-            .next_update(date_20190101 + datetime.timedelta(days=7300))
-            .add_extension(authority_key, critical=False)
-            .add_extension(CRLNumber(4097), critical=False)
-            .add_revoked_certificate(revoked)
-            .sign(self.issuer_key, SHA256())
-        )
+        crl = make_crl(self.issuer_cert, self.issuer_key, serial_number)
         # Write CRL file
         file_path = os.path.join(CERTS_PATH, file_name + ".pem")
         with open(file_path, mode="wb") as file:
@@ -407,6 +415,8 @@ class LeafCertificate(X509Extensions):
         file_path = os.path.join(CERTS_PATH, file_name + ".der")
         with open(file_path, mode="wb") as file:
             file.write(crl.public_bytes(encoding=Encoding.DER))
+
+        return crl
 
 
 class LeafCACertificate(LeafCertificate):
@@ -505,7 +515,18 @@ class CertificateMaker():
         # Generate revoked certificate
         revoked = LeafCACertificate(issuer_cert, issuer_key, "revoked", self.cdp_port)
         cert = revoked.make_cert(public_key, date_20180101, 5840)
-        revoked.revoke_cert(cert.serial_number, "CACertCRL")
+        issuer_crl = revoked.revoke_cert(cert.serial_number, "CACertCRL")
+
+        # Generate CRL bundles for full-chain revocation checks
+        for file_name, serial_number in (
+            ("CAChainCRL.pem", None),
+            ("CAChainRevokedCRL.pem", issuer_cert.serial_number),
+        ):
+            root_crl = make_crl(ca_cert, ca_key, serial_number)
+            file_path = os.path.join(CERTS_PATH, file_name)
+            with open(file_path, mode="wb") as file:
+                file.write(issuer_crl.public_bytes(encoding=Encoding.PEM))
+                file.write(root_crl.public_bytes(encoding=Encoding.PEM))
 
         # Generate code signing certificate
         signer = LeafCACertificate(issuer_cert, issuer_key, "cert", self.cdp_port)
