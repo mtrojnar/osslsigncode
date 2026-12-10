@@ -248,6 +248,12 @@ typedef enum {
     CMD_DEFAULT
 } cmd_type_t;
 
+typedef enum {
+    PE_DIGEST_DEFAULT, /* No explicit option; use Windows mode. */
+    PE_DIGEST_WINDOWS,
+    PE_DIGEST_UEFI
+} pe_digest_mode_t;
+
 typedef unsigned char u_char;
 
 #ifndef OPENSSL_NO_ENGINE
@@ -284,6 +290,7 @@ typedef struct {
     char *pass;
     int comm;
     int pagehash;
+    pe_digest_mode_t pe_digest;
     char *desc;
     const EVP_MD *md;
     char *url;

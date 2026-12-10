@@ -22,6 +22,8 @@
   Security Lab for reporting the issue)
 - fixed excessive CPU use when parsing malformed MSI sector chains and
   incorrect rejection of valid chains that link to sector 0
+- added `--pe-digest uefi` to sign and verify PE images with section gaps
+  compatibly with sbsigntools; Windows hashing remains the default
 
 ### 2.16 (2026.11.13)
 
