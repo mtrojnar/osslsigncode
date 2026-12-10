@@ -3798,7 +3798,7 @@ static void usage(const char *argv0, const char *cmd)
         printf("%12s[ -ac <file> ]\n", "");
         printf("%12s[ -h {md5,sha1,sha2(56),sha384,sha512} ]\n", "");
         printf("%12s[ -n <desc> ] [ -i <url> ] [ -jp <level> ] [ -comm ]\n", "");
-        printf("%12s[ -ph ]\n", "");
+        printf("%12s[ --pe-digest {windows,uefi} ] [ -ph ]\n", "");
         printf("%12s[ -t <timestampurl> [ -t ... ] [ -p <proxy> ] [ -noverifypeer  ]\n", "");
         printf("%12s[ -ts <timestampurl> [ -ts ... ] [ -p <proxy> ] [ -noverifypeer ] ]\n", "");
         printf("%12s[ -TSA-certs <file> ] [ -TSA-key <file> ]\n", "");
@@ -3816,7 +3816,7 @@ static void usage(const char *argv0, const char *cmd)
     if (on_list(cmd, cmds_extract_data)) {
         printf("%1sextract-data [ -pem ]\n", "");
         printf("%12s[ -h {md5,sha1,sha2(56),sha384,sha512} ]\n", "");
-        printf("%12s[ -ph ]\n", "");
+        printf("%12s[ --pe-digest {windows,uefi} ] [ -ph ]\n", "");
         printf("%12s[ -add-msi-dse ]\n", "");
         printf("%12s[ -in ] <file> [ -out ] <file>\n\n", "");
     }
@@ -3837,6 +3837,7 @@ static void usage(const char *argv0, const char *cmd)
     if (on_list(cmd, cmds_attach)) {
         printf("%1sattach-signature [ -sigin ] <file>\n", "");
         printf("%12s[ -h {md5,sha1,sha2(56),sha384,sha512} ]\n", "");
+        printf("%12s[ --pe-digest {windows,uefi} ]\n", "");
         printf("%12s[ -nest ]\n", "");
         printf("%12s[ -add-msi-dse ]\n", "");
         printf("%12s[ -in ] <file> [ -out ] <file>\n\n", "");
@@ -3849,6 +3850,7 @@ static void usage(const char *argv0, const char *cmd)
         printf("%1sremove-signature [ -in ] <file> [ -out ] <file>\n\n", "");
     if (on_list(cmd, cmds_verify)) {
         printf("%1sverify [ -in ] <file>\n", "");
+        printf("%12s[ --pe-digest {windows,uefi} ]\n", "");
         printf("%12s[ -c | -catalog <file> ]\n", "");
         printf("%12s[ -CAfile <file> ]\n", "");
         printf("%12s[ -CRLfile <file> ]\n", "");
@@ -3911,6 +3913,7 @@ static void help_for(const char *argv0, const char *cmd)
         "remove-signature", "sign", "extract-data", NULL};
     const char *cmds_p[] = {"add", "sign", "verify", NULL};
     const char *cmds_pass[] = {"sign", NULL};
+    const char *cmds_pe_digest[] = {"sign", "verify", "extract-data", "attach-signature", NULL};
     const char *cmds_pem[] = {"sign", "extract-data", "extract-signature", NULL};
     const char *cmds_ph[] = {"sign", "extract-data", NULL};
 #if !defined(OPENSSL_NO_ENGINE) || OPENSSL_VERSION_NUMBER>=0x30000000L
@@ -4053,6 +4056,8 @@ static void help_for(const char *argv0, const char *cmd)
         printf("%-24s= proxy to connect to the desired Time-Stamp Authority server or CRL distribution point\n", "-p");
     if (on_list(cmd, cmds_pass))
         printf("%-24s= the private key password\n", "-pass");
+    if (on_list(cmd, cmds_pe_digest))
+        printf("%-24s= PE image digest mode: windows (default) or uefi\n", "--pe-digest");
     if (on_list(cmd, cmds_pem))
         printf("%-24s= PKCS#7 output data format PEM to use (default: DER)\n", "-pem");
     if (on_list(cmd, cmds_ph))
@@ -4978,6 +4983,21 @@ static int main_configure(int argc, char **argv, GLOBAL_OPTIONS *options)
             options->readpass = *(++argv);
         } else if ((cmd == CMD_SIGN) && !strcmp(*argv, "-comm")) {
             options->comm = 1;
+        } else if ((cmd == CMD_SIGN || cmd == CMD_VERIFY || cmd == CMD_EXTRACT_DATA || cmd == CMD_ATTACH)
+                && !strcmp(*argv, "--pe-digest")) {
+            if (--argc < 1) {
+                fprintf(stderr, "--pe-digest requires windows or uefi\n");
+                return 0; /* FAILED */
+            }
+            argv++;
+            if (!strcmp(*argv, "windows"))
+                options->pe_digest = PE_DIGEST_WINDOWS;
+            else if (!strcmp(*argv, "uefi"))
+                options->pe_digest = PE_DIGEST_UEFI;
+            else {
+                fprintf(stderr, "Invalid --pe-digest mode: %s (expected windows or uefi)\n", *argv);
+                return 0; /* FAILED */
+            }
         } else if ((cmd == CMD_SIGN || cmd == CMD_EXTRACT_DATA) && !strcmp(*argv, "-ph")) {
             options->pagehash = 1;
         } else if ((cmd == CMD_SIGN) && !strcmp(*argv, "-n")) {
@@ -5364,6 +5384,9 @@ static int main_execute(int argc, char **argv)
         outdata = NULL;
         ret = 1; /* FAILED */
         DO_EXIT_0("Initialization error or unsupported input file type.\n");
+    }
+    if (options.pe_digest != PE_DIGEST_DEFAULT && ctx->format != &file_format_pe) {
+        DO_EXIT_0("--pe-digest is only valid for PE files\n");
     }
     print_unsupported_options(ctx);
     if (options.cmd == CMD_VERIFY) {
