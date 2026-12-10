@@ -19,7 +19,7 @@ osslsigncode - Authenticode signing, timestamping, extraction, attachment, remov
 [`-pkcs11module` *module*] [`-pkcs11cert` *URI*]
 [`-engine` *engine*] [`-provider` *provider*]
 [`-login`] [`-engineCtrl` *command*[:*parameter*]]
-[`-h` *digest*]
+[`-h` *digest*] [`--pe-digest` `windows`|`uefi`]
 [`-n` *description*] [`-i` *URL*]
 [`-jp` `low`] [`-comm`] [`-ph`]
 [`-t` *URL* ... | `-ts` *URL* ...]
@@ -31,7 +31,7 @@ osslsigncode - Authenticode signing, timestamping, extraction, attachment, remov
 `-in` *input* `-out` *output*
 
 `osslsigncode` `extract-data`
-[`-pem`] [`-h` *digest*] [`-ph`] [`-add-msi-dse`]
+[`-pem`] [`-h` *digest*] [`--pe-digest` `windows`|`uefi`] [`-ph`] [`-add-msi-dse`]
 `-in` *input* `-out` *output*
 
 `osslsigncode` `add`
@@ -44,7 +44,7 @@ osslsigncode - Authenticode signing, timestamping, extraction, attachment, remov
 
 `osslsigncode` `attach-signature`
 `-sigin` *signature*
-[`-h` *digest*] [`-nest`] [`-add-msi-dse`]
+[`-h` *digest*] [`--pe-digest` `windows`|`uefi`] [`-nest`] [`-add-msi-dse`]
 `-in` *input* `-out` *output*
 
 `osslsigncode` `extract-signature`
@@ -56,6 +56,7 @@ osslsigncode - Authenticode signing, timestamping, extraction, attachment, remov
 
 `osslsigncode` `verify`
 `-in` *input*
+[`--pe-digest` `windows`|`uefi`]
 [`-c` | `-catalog` *catalog-file*]
 [`-CAfile` *file*] [`-CRLfile` *file*]
 [`-HTTPS-CAfile` *file*] [`-HTTPS-CRLfile` *file*]
@@ -246,6 +247,17 @@ build.
 : Select the digest algorithm.  The default is `sha256`.  `sha2` and
   `sha256` are equivalent.
 
+`--pe-digest` `windows` | `uefi`
+: Select which PE file ranges to hash, independently of `-h`.
+  `windows` is the default, including for EFI images. Select `uefi` to use
+  section-based hashing compatible with EDK2 and sbsigntools for PE images
+  with gaps between sections. Verification uses only the selected mode.
+
+  Use the same mode for `sign` and `verify`, or for `extract-data`,
+  `attach-signature`, and `verify` in a detached-signing workflow. Do not
+  pass this option to `sign` when its input is extracted PKCS#7 data rather
+  than the PE image.
+
 `-n` *description*  
 : Description of the signed content.
 
@@ -385,8 +397,8 @@ missing CA trust bundle
 
 detached-signing mismatch  
 : `extract-data`, `sign`, and `attach-signature` must use compatible
-  digest-affecting options such as `-h`, and where relevant `-ph` and
-  `-add-msi-dse`.
+  digest-affecting options such as `-h` and, where relevant, `--pe-digest`,
+  `-ph`, or `-add-msi-dse`.
 
 unsupported format feature  
 : Some file formats do not support every subcommand or every signature mode.

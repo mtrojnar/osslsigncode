@@ -90,8 +90,8 @@ static uint64_t pe_checksum_add(uint64_t sum, const u_char *data, size_t len, ui
 static uint32_t pe_checksum_fold(uint64_t sum, uint32_t offset);
 static int pe_cert_table_size(FILE_FORMAT_CTX *ctx, int len, uint32_t *size);
 static uint32_t pe_calc_realchecksum(FILE_FORMAT_CTX *ctx);
-static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
-static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md);
+static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *writer, BIO *outdata);
+static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md, int align);
 static int pkcs7_get_page_hash(PKCS7 *p7, u_char **ph, int *phlen, int *phtype);
 static int pe_page_hash_get(u_char **ph, int *phlen, int *phtype, SpcAttributeTypeAndOptionalValue *obj);
 static u_char *pe_page_hash_calc(int *rphlen, FILE_FORMAT_CTX *ctx, int phtype);
@@ -197,7 +197,9 @@ static PKCS7 *pe_pkcs7_contents_get(FILE_FORMAT_CTX *ctx, BIO *hash, const EVP_M
     /* squash the unused parameter warning */
     (void)hash;
 
-    bhash = pe_digest_calc_bio(ctx, md);
+    /* UEFI detached signing uses the same alignment as attach-signature. */
+    bhash = pe_digest_calc_bio(ctx, md,
+        !ctx->pe_ctx->sigpos || ctx->options->pe_digest == PE_DIGEST_UEFI);
     if (!bhash) {
         return NULL; /* FAILED */
     }
@@ -224,7 +226,7 @@ static int pe_hash_length_get(FILE_FORMAT_CTX *ctx)
 static u_char *pe_digest_calc(FILE_FORMAT_CTX *ctx, const EVP_MD *md)
 {
     u_char *mdbuf;
-    BIO *bhash = pe_digest_calc_bio(ctx, md);
+    BIO *bhash = pe_digest_calc_bio(ctx, md, !ctx->pe_ctx->sigpos);
     if (!bhash) {
          return 0; /* FAILED */
      }
@@ -260,6 +262,11 @@ static int pe_verify_digests(FILE_FORMAT_CTX *ctx, PKCS7 *p7)
         return 0; /* FAILED */
     }
     if (!compare_digests(mdbuf, cmdbuf, mdtype)) {
+        uint16_t subsystem = GET_UINT16_LE(ctx->options->indata + ctx->pe_ctx->header_size + 92);
+
+        /* PE subsystem values 10 through 13 denote EFI images. */
+        if (ctx->options->pe_digest != PE_DIGEST_UEFI && subsystem >= 10 && subsystem <= 13)
+            fprintf(stderr, "For a signature made with UEFI hashing, use --pe-digest uefi\n");
         fprintf(stderr, "Signature verification: failed\n\n");
         OPENSSL_free(cmdbuf);
         return 0; /* FAILED */
@@ -349,19 +356,22 @@ static int pe_remove_pkcs7(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
 }
 
 /*
- * Modify specific type data and calculate a hash (message digest) of data.
+ * Prepare the output image and, in Windows mode, hash it as it is written.
  * [in, out] ctx: structure holds input and output data
  * [out] hash: message digest BIO
  * [out] outdata: outdata file BIO
- * [returns] 1 on error or 0 on success
+ * [returns] 0 on error or 1 on success
  */
 static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
 {
+    /* In UEFI mode, hashing is separate from the file-order copy. */
+    BIO *writer = ctx->options->pe_digest == PE_DIGEST_UEFI ? outdata : hash;
+
     if (ctx->pe_ctx->sigpos > 0) {
         /* Strip current signature */
         ctx->pe_ctx->fileend = ctx->pe_ctx->sigpos;
     }
-    if (!pe_modify_header(ctx, hash, outdata)) {
+    if (!pe_modify_header(ctx, writer, outdata)) {
         fprintf(stderr, "Unable to modify file header\n");
         return 0; /* FAILED */
     }
@@ -377,6 +387,7 @@ static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
 static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash)
 {
     ASN1_OCTET_STRING *content;
+    BIO *bhash = hash;
     PKCS7 *p7 = pkcs7_create(ctx);
 
     if (!p7) {
@@ -388,7 +399,16 @@ static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash)
         PKCS7_free(p7);
         return NULL; /* FAILED */
     }
-    content = spc_indirect_data_content_get(hash, ctx);
+    if (ctx->options->pe_digest == PE_DIGEST_UEFI) {
+        bhash = pe_digest_calc_bio(ctx, ctx->options->md, 1);
+        if (!bhash) {
+            PKCS7_free(p7);
+            return NULL; /* FAILED */
+        }
+    }
+    content = spc_indirect_data_content_get(bhash, ctx);
+    if (bhash != hash)
+        BIO_free_all(bhash);
     if (!content) {
         fprintf(stderr, "Failed to get spcIndirectDataContent\n");
         PKCS7_free(p7);
@@ -764,95 +784,154 @@ static uint32_t pe_calc_realchecksum(FILE_FORMAT_CTX *ctx)
     return pe_checksum_fold(sum, (uint32_t)(nwords * 2));
 }
 
-/*
- * Modify PE header.
- * [in, out] ctx: structure holds input and output data
- * [out] hash: message digest BIO
- * [out] outdata: outdata file BIO
- * [returns] 1 on error or 0 on success
- */
-static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
+static uint32_t pe_alignment_padding(uint32_t fileend)
 {
-    size_t i, len, written;
-    char *buf;
-    const u_char *indata = (const u_char *)ctx->options->indata;
-    uint32_t header_size = ctx->pe_ctx->header_size;
+    return (8 - fileend % 8) % 8;
+}
 
-    i = len = header_size + 88;
-    if (!BIO_write_ex(hash, ctx->options->indata, len, &written)
-        || written != len) {
-        return 0; /* FAILED */
-    }
-    /* the zeroed CheckSum and Certificate Table fields add nothing to the sum */
-    ctx->pe_ctx->checksum_sum = pe_checksum_add(0, indata, len, 0, header_size);
-    buf = OPENSSL_malloc(SIZE_64K);
-    if (!buf)
-        return 0; /* FAILED */
-    memset(buf, 0, 4);
-    if (BIO_write(outdata, buf, 4) != 4) { /* zero out checksum */
-        OPENSSL_free(buf);
-        return 0; /* FAILED */
-    }
-    i += 4;
-    len = 60 + ctx->pe_ctx->pe32plus * 16;
-    if (!BIO_write_ex(hash, ctx->options->indata + i, len, &written)
-        || written != len) {
-        OPENSSL_free(buf);
-        return 0; /* FAILED */
-    }
-    ctx->pe_ctx->checksum_sum = pe_checksum_add(ctx->pe_ctx->checksum_sum,
-        indata + i, len, (uint32_t)i, header_size);
-    i += 60 + ctx->pe_ctx->pe32plus * 16;
-    memset(buf, 0, 8);
-    if (BIO_write(outdata, buf, 8) != 8) { /* zero out sigtable offset + pos */
-        OPENSSL_free(buf);
-        return 0; /* FAILED */
-    }
-    i += 8;
-    len = ctx->pe_ctx->fileend - i;
-    while (len > 0) {
-        /* sum each chunk right after writing it, while it is still in the CPU cache */
+/* Sum each chunk right after writing it, while it is still in the CPU cache. */
+static int pe_write_range(FILE_FORMAT_CTX *ctx, BIO *writer, uint32_t offset, uint32_t end)
+{
+    const char *indata = ctx->options->indata;
+
+    while (offset < end) {
+        size_t len = end - offset;
         size_t chunk = len > SIZE_64K ? SIZE_64K : len;
+        size_t written;
 
-        if (!BIO_write_ex(hash, ctx->options->indata + i, chunk, &written)) {
-            OPENSSL_free(buf);
+        if (!BIO_write_ex(writer, indata + offset, chunk, &written) || written != chunk)
             return 0; /* FAILED */
-        }
         ctx->pe_ctx->checksum_sum = pe_checksum_add(ctx->pe_ctx->checksum_sum,
-            indata + i, written, (uint32_t)i, header_size);
-        len -= written;
-        i += written;
+            (const u_char *)indata + offset, written, offset, ctx->pe_ctx->header_size);
+        offset += (uint32_t)written;
     }
-    /* pad (with 0's) pe file to 8 byte boundary */
-    len = 8 - ctx->pe_ctx->fileend % 8;
-    if (len != 8) {
-        if (ctx->pe_ctx->fileend > UINT32_MAX - len) {
-            fprintf(stderr, "The padded file would be larger than 4 GB\n");
-            OPENSSL_free(buf);
-            return 0; /* FAILED */
-        }
-        memset(buf, 0, len);
-        if (!BIO_write_ex(hash, buf, len, &written) || written != len) {
-            OPENSSL_free(buf);
-            return 0; /* FAILED */
-        }
-        ctx->pe_ctx->fileend += (uint32_t)len;
-    }
-    OPENSSL_free(buf);
     return 1; /* OK */
+}
+
+/*
+ * Copy the PE image with a zeroed checksum and Certificate Table entry.
+ * [in, out] ctx: structure holds input and output data
+ * [in] writer: image data BIO (may also hash the bytes it writes)
+ * [in] outdata: output file BIO, bypasses hashing for the zeroed fields
+ * [returns] 0 on error or 1 on success
+ */
+static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *writer, BIO *outdata)
+{
+    static const char zeros[8] = {0};
+    uint32_t checksum = ctx->pe_ctx->header_size + 88;
+    uint32_t certdir = ctx->pe_ctx->header_size + 152 + ctx->pe_ctx->pe32plus * 16;
+    uint32_t fileend = ctx->pe_ctx->fileend;
+    uint32_t pad = pe_alignment_padding(fileend);
+
+    if (pad > UINT32_MAX - fileend) {
+        fprintf(stderr, "PE file is too large to align the certificate table\n");
+        return 0; /* FAILED */
+    }
+
+    /* The zeroed fields and alignment padding add nothing to the checksum. */
+    ctx->pe_ctx->checksum_sum = 0;
+    if (!pe_write_range(ctx, writer, 0, checksum) || BIO_write(outdata, zeros, 4) != 4
+        || !pe_write_range(ctx, writer, checksum + 4, certdir) || BIO_write(outdata, zeros, 8) != 8
+        || !pe_write_range(ctx, writer, certdir + 8, fileend)
+        || (pad && BIO_write(writer, zeros, (int)pad) != (int)pad)) {
+        return 0; /* FAILED */
+    }
+    ctx->pe_ctx->fileend += pad;
+    return 1; /* OK */
+}
+
+typedef struct {
+    uint32_t offset;
+    uint32_t size;
+} PE_RAW_SECTION;
+
+static int pe_raw_section_cmp(const void *p1, const void *p2)
+{
+    const PE_RAW_SECTION *a = p1, *b = p2;
+
+    if (a->offset < b->offset)
+        return -1;
+    return a->offset > b->offset;
+}
+
+/* Hash the ranges after the Certificate Table entry as EDK2 does. */
+static int pe_hash_uefi(FILE_FORMAT_CTX *ctx, BIO *hash, uint32_t idx, uint32_t fileend)
+{
+    char *indata = ctx->options->indata;
+    uint32_t pe = ctx->pe_ctx->header_size;
+    uint32_t headers = GET_UINT32_LE(indata + pe + 84);
+    uint32_t optional_off = pe + 24;
+    uint16_t optional_size = GET_UINT16_LE(indata + pe + 20);
+    uint16_t nsections = GET_UINT16_LE(indata + pe + 6);
+    uint32_t table, end, sum;
+    size_t i, count = 0;
+    PE_RAW_SECTION *sections;
+    int ret = 0;
+
+    if (headers > fileend || optional_size < idx - optional_off || optional_off > headers
+        || optional_size > headers - optional_off) {
+        fprintf(stderr, "Invalid PE header bounds for UEFI digest\n");
+        return 0;
+    }
+    table = optional_off + optional_size;
+    if (nsections > (headers - table) / 40) {
+        fprintf(stderr, "Invalid PE section table bounds for UEFI digest\n");
+        return 0;
+    }
+    if (!nsections)
+        return bio_hash_data(hash, indata, idx, fileend);
+    sections = OPENSSL_malloc((size_t)nsections * sizeof(*sections));
+    if (!sections)
+        return 0;
+    for (i = 0; i < nsections; i++) {
+        const char *entry = indata + table + i * 40;
+        uint32_t size = GET_UINT32_LE(entry + 16);
+
+        if (!size)
+            continue;
+        sections[count].size = size;
+        sections[count++].offset = GET_UINT32_LE(entry + 20);
+    }
+    qsort(sections, count, sizeof(*sections), pe_raw_section_cmp);
+    if (!bio_hash_data(hash, indata, idx, headers))
+        goto cleanup;
+    end = sum = headers;
+    for (i = 0; i < count; i++) {
+        uint32_t offset = sections[i].offset;
+        uint32_t size = sections[i].size;
+
+        if (offset < end || offset > fileend || size > fileend - offset) {
+            fprintf(stderr, "Invalid or overlapping PE section for UEFI digest\n");
+            goto cleanup;
+        }
+        end = offset + size;
+        if (!bio_hash_data(hash, indata, offset, end))
+            goto cleanup;
+        sum += size; /* Bounded by end because the ranges do not overlap. */
+    }
+    /* The documented tail starts at SUM_OF_BYTES_HASHED, not at end. */
+    ret = bio_hash_data(hash, indata, sum, fileend);
+
+cleanup:
+    OPENSSL_free(sections);
+    return ret;
 }
 
 /*
  * Compute a message digest value of a signed or unsigned PE file.
  * [in] ctx: structure holds input and output data
  * [in] md: message digest algorithm
+ * [in] align: include zero padding up to the next certificate table boundary
  * [returns] calculated message digest BIO
  */
-static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md)
+static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md, int align)
 {
-    size_t written;
-    uint32_t idx = 0, fileend;
-    BIO *bhash = BIO_new(BIO_f_md());
+    char *indata = ctx->options->indata;
+    uint32_t checksum = ctx->pe_ctx->header_size + 88;
+    uint32_t certdir = ctx->pe_ctx->header_size + 152 + ctx->pe_ctx->pe32plus * 16;
+    /* Use the mapped extent, not the output size (which can include padding). */
+    uint32_t fileend = ctx->pe_ctx->sigpos ? ctx->pe_ctx->sigpos : ctx->pe_ctx->filesize;
+    BIO *sink, *bhash = BIO_new(BIO_f_md());
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -866,37 +945,27 @@ static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md)
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-    BIO_push(bhash, BIO_new(BIO_s_null()));
-    if (ctx->pe_ctx->sigpos)
-        fileend = ctx->pe_ctx->sigpos;
-    else
-        fileend = ctx->pe_ctx->fileend;
+    sink = BIO_new(BIO_s_null());
+    if (!sink) {
+        BIO_free_all(bhash);
+        return NULL;
+    }
+    BIO_push(bhash, sink);
 
-    /* ctx->pe_ctx->header_size + 88 + 4 + 60 + ctx->pe_ctx->pe32plus * 16 + 8 */
-    if (!BIO_write_ex(bhash, ctx->options->indata, ctx->pe_ctx->header_size + 88, &written)
-        || written != ctx->pe_ctx->header_size + 88) {
-        BIO_free_all(bhash);
-        return 0; /* FAILED */
-    }
-    idx += (uint32_t)written + 4;
-    if (!BIO_write_ex(bhash, ctx->options->indata + idx,
-            60 + ctx->pe_ctx->pe32plus * 16, &written)
-        || written != 60 + ctx->pe_ctx->pe32plus * 16) {
-        BIO_free_all(bhash);
-        return 0; /* FAILED */
-    }
-    idx += (uint32_t)written + 8;
-    if (!bio_hash_data(bhash, ctx->options->indata, idx, fileend)) {
+    if (!bio_hash_data(bhash, indata, 0, checksum)
+        || !bio_hash_data(bhash, indata, checksum + 4, certdir)
+        || !(ctx->options->pe_digest == PE_DIGEST_UEFI
+            ? pe_hash_uefi(ctx, bhash, certdir + 8, fileend)
+            : bio_hash_data(bhash, indata, certdir + 8, fileend))) {
         fprintf(stderr, "Unable to calculate digest\n");
         BIO_free_all(bhash);
         return 0;  /* FAILED */
     }
-    if (!ctx->pe_ctx->sigpos) {
-        /* pad (with 0's) unsigned PE file to 8 byte boundary */
-        static const u_char pad[8] = {0};
-        size_t len = 8 - ctx->pe_ctx->fileend % 8;
+    if (align) {
+        static const char pad[8] = {0};
+        int len = (int)pe_alignment_padding(fileend);
 
-        if (len != 8 && (!BIO_write_ex(bhash, pad, len, &written) || written != len)) {
+        if (len && BIO_write(bhash, pad, len) != len) {
             BIO_free_all(bhash);
             return 0; /* FAILED */
         }
