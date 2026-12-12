@@ -398,8 +398,11 @@ static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7
         fprintf(stderr, "Failed to calculate message digest\n\n");
         return 0; /* FAILED */
     }
-    if (!compare_digests(mdbuf, cmdbuf, mdtype))
+    if (memcmp(mdbuf, cmdbuf, (size_t)EVP_MD_size(md))) {
+        compare_digests(mdbuf, cmdbuf, mdtype); /* print the mismatch */
         return 0; /* FAILED */
+    }
+    /* the readback prints the digests again, unless it is skipped */
     if (!ctx->options->skip_verify)
         return 1; /* OK, the output file is read back */
     if (!pkcs7_get_page_hash(p7, &ph, &phlen, &phtype))
@@ -408,6 +411,7 @@ static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7
         OPENSSL_free(ph);
         return 1; /* OK, but the page hash has to be verified */
     }
+    compare_digests(mdbuf, cmdbuf, mdtype);
     return 2; /* OK */
 }
 
