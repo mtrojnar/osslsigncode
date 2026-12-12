@@ -47,6 +47,7 @@ if(Python3_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_large_pe.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_crafted_timestamps.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pe_checksum.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_attach.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_msi_tree.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/start_server.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/exec.py"
@@ -683,6 +684,16 @@ if(Python3_FOUND AND NOT cryptography_error)
         "attached_skip_verify_pagehash_exe" "attached_skip_verify_nosigner_exe"
         "attached_skip_verify_nest_exe" "nested_skip_verify_exe"
         "extract_nested_skip_verify_exe" "attached_skip_verify_nested_sigin_exe")
+
+    # Exit status, messages and output file of attach-signature on PE files
+    foreach(scenario "sha384_skip_verify" "mismatch")
+        add_test(NAME "attach_${scenario}_exe"
+            COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_attach.py" "${scenario}"
+            ${OSSLSIGNCODE} "${FILES}" "${CERTS}")
+        set_tests_properties("attach_${scenario}_exe" PROPERTIES
+            DEPENDS "start_server")
+        list(APPEND ALL_TESTS "attach_${scenario}_exe")
+    endforeach(scenario "sha384_skip_verify" "mismatch")
 
 
 ### Large PE files ###
