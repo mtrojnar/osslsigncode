@@ -5383,6 +5383,7 @@ static int main_execute(int argc, char **argv)
     BIO *hash = NULL;
     int ret = -1;
     int digest_verified = 0;
+    int skip_requested = 0;
 
     /* reset options */
     memset(&options, 0, sizeof(GLOBAL_OPTIONS));
@@ -5524,6 +5525,10 @@ static int main_execute(int argc, char **argv)
                 DO_EXIT_0("Unable to read input file\n");
             }
         }
+        /* the readback can only be skipped for a single signature */
+        skip_requested = options.skip_verify;
+        if (options.skip_verify && !attached_signature_is_single(p7, cursig))
+            options.skip_verify = 0;
         /* reject a signature of another file before writing it */
         if (ctx->format->verify_processed_digest) {
             digest_verified = ctx->format->verify_processed_digest(ctx, hash, p7);
@@ -5531,8 +5536,6 @@ static int main_execute(int argc, char **argv)
                 ret = 1; /* FAILED */
                 DO_EXIT_0("Signature mismatch\n");
             }
-            if (digest_verified == 2 && !attached_signature_is_single(p7, cursig))
-                digest_verified = 1; /* the other signatures are checked on the output file */
         }
     } else if (options.cmd == CMD_SIGN) {
         if (options.nest) {
@@ -5607,7 +5610,7 @@ skip_signing:
         outdata = NULL;
     }
     if (!ret && options.cmd == CMD_ATTACH) {
-        if (options.skip_verify && digest_verified != 2)
+        if (skip_requested && !(options.skip_verify && digest_verified == 2))
             printf("Warning: -skip-verify is only supported for a single PE signature without page hashes\n");
         if (!options.skip_verify || digest_verified != 2)
             ret = check_attached_data(&options);
