@@ -4158,7 +4158,7 @@ static void help_for(const char *argv0, const char *cmd)
     if (on_list(cmd, cmds_sigin))
         printf("%-24s= a file containing the signature to be attached\n", "-sigin");
     if (on_list(cmd, cmds_skip_verify)) {
-        printf("%-24s= do not read the output file back to verify it, if the digest\n", "-skip-verify");
+        printf("%-24s= skip the Authenticode verification pass of the output file, if the digest\n", "-skip-verify");
         printf("%26swas verified while writing it (a single PE signature without page hashes)\n", "");
     }
     if (on_list(cmd, cmds_ignore_timestamp))
