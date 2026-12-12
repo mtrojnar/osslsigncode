@@ -9,6 +9,8 @@ Scenarios:
                       from the signature, and the output file is not read back
   mismatch            attach the signature of a PE file to another PE file,
                       with and without -skip-verify: no output file is kept
+  write_failure       make the write of the output file fail after the PE file
+                      is copied: no output file is kept (POSIX only)
 """
 
 import os
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 
+SKIP = 77  # ctest SKIP_RETURN_CODE
 VERIFIED = "Number of verified signatures"
 SIGNING_TIME = "1556668800"  # May  1 00:00:00 2019 GMT
 VERIFY_TIME = "1567296000"  # Sep  1 00:00:00 2019 GMT
@@ -91,7 +94,34 @@ def mismatch(tool):
         expect(not os.path.exists(attached), "output file left with {}".format(options), out)
 
 
-SCENARIOS = {"sha384_skip_verify": sha384_skip_verify, "mismatch": mismatch}
+def write_failure(tool):
+    """A failed write is reported and the incomplete output file is removed."""
+    # pylint: disable=import-outside-toplevel
+    try:
+        import resource
+        import signal
+    except ImportError:
+        print("SKIP: no resource limits on this platform")
+        sys.exit(SKIP)
+    unsigned = os.path.join(tool.files, "unsigned.exe")
+    signature = tool.signature(unsigned, "sha256", "sha256")
+    limit = os.path.getsize(unsigned)
+
+    def limit_file_size():
+        # write() fails with EFBIG instead of the process being killed
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+    for options in ([], ["-skip-verify"]):
+        attached = tool.path("attached" + "".join(options) + ".exe")
+        status, out = tool.run("attach-signature", *options, "-sigin", signature,
+                               "-in", unsigned, "-out", attached, preexec_fn=limit_file_size)
+        expect(status > 0, "exit status {} with {}".format(status, options), out)
+        expect("Failed" in out and "Succeeded" not in out, "no failure reported with {}".format(options), out)
+        expect(not os.path.exists(attached), "output file left with {}".format(options), out)
+
+
+SCENARIOS = {"sha384_skip_verify": sha384_skip_verify, "mismatch": mismatch, "write_failure": write_failure}
 
 
 def main() -> None:

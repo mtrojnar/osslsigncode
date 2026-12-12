@@ -686,14 +686,14 @@ if(Python3_FOUND AND NOT cryptography_error)
         "extract_nested_skip_verify_exe" "attached_skip_verify_nested_sigin_exe")
 
     # Exit status, messages and output file of attach-signature on PE files
-    foreach(scenario "sha384_skip_verify" "mismatch")
+    foreach(scenario "sha384_skip_verify" "mismatch" "write_failure")
         add_test(NAME "attach_${scenario}_exe"
             COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_attach.py" "${scenario}"
             ${OSSLSIGNCODE} "${FILES}" "${CERTS}")
         set_tests_properties("attach_${scenario}_exe" PROPERTIES
-            DEPENDS "start_server")
+            DEPENDS "start_server" SKIP_RETURN_CODE 77)
         list(APPEND ALL_TESTS "attach_${scenario}_exe")
-    endforeach(scenario "sha384_skip_verify" "mismatch")
+    endforeach(scenario "sha384_skip_verify" "mismatch" "write_failure")
 
 
 ### Large PE files ###
