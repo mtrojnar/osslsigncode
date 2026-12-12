@@ -47,6 +47,7 @@ if(Python3_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_large_pe.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_crafted_timestamps.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pe_checksum.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_attach.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_msi_tree.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/start_server.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/exec.py"
@@ -279,15 +280,21 @@ if(Python3_FOUND AND NOT cryptography_error)
     # computation, and verify must not report an invalid checksum.
     # Signing pads the file to 8 bytes, so the signed files have even lengths;
     # the overlay sizes vary the padding and the fill bytes vary the contents.
-    set(checksum_cases "1_255" "3_0" "65537_255" "300001_127")
+    # An "odd" case moves the PE header to an odd offset, so the CheckSum field
+    # spans three 16-bit words of the file.
+    set(checksum_cases "1_255" "3_0" "65537_255" "300001_127" "1_255_odd" "2_0_odd")
     foreach(case ${checksum_cases})
         string(REPLACE "_" ";" case_args ${case})
         list(GET case_args 0 case_size)
         list(GET case_args 1 case_fill)
+        set(case_odd "")
+        if(case MATCHES "_odd$")
+            set(case_odd "odd")
+        endif()
         add_test(NAME "checksum_${case}_create"
             COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_pe_checksum.py"
             "make" "${FILES}/unsigned.exe" "${FILES}/checksum_${case}.exe"
-            ${case_size} ${case_fill})
+            ${case_size} ${case_fill} ${case_odd})
         add_test(NAME "checksum_${case}_sign"
             COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "sign"
             "-pkcs12" "${CERTS}/cert.p12"
@@ -572,6 +579,111 @@ if(Python3_FOUND AND NOT cryptography_error)
         endforeach(data_format ${formats})
     endforeach(ext ${extensions_nocat})
 
+### Attach a signature without reading back the output file ###
+
+    # The signature must not contain page hashes
+    add_test(NAME "data_nopagehash_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "extract-data"
+        "-h" "sha256"
+        "-in" "${FILES}/unsigned.exe"
+        "-out" "${FILES}/data_nopagehash_exe.der")
+    add_test(NAME "signed_data_nopagehash_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "sign"
+        "-pkcs12" "${CERTS}/cert.p12"
+        "-readpass" "${CERTS}/password.txt"
+        "-time" "1556668800" # Signing time: May  1 00:00:00 2019 GMT
+        "-h" "sha256"
+        "-in" "${FILES}/data_nopagehash_exe.der"
+        "-out" "${FILES}/signed_data_nopagehash_exe.der")
+    set_tests_properties("signed_data_nopagehash_exe" PROPERTIES
+        DEPENDS "start_server;data_nopagehash_exe")
+    add_test(NAME "attached_skip_verify_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
+        "-skip-verify"
+        "-sigin" "${FILES}/signed_data_nopagehash_exe.der"
+        "-in" "${FILES}/unsigned.exe"
+        "-out" "${FILES}/attached_skip_verify.exe")
+    # check_attached_data() prints the number of verified signatures
+    set_tests_properties("attached_skip_verify_exe" PROPERTIES
+        DEPENDS "signed_data_nopagehash_exe"
+        FAIL_REGULAR_EXPRESSION "Number of verified signatures")
+    add_test(NAME "verify_attached_skip_verify_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
+        "-time" "1567296000" # Signature verification time: Sep  1 00:00:00 2019 GMT
+        "-CAfile" "${CERTS}/CACert.pem"
+        "-CRLfile" "${CERTS}/CACertCRL.pem"
+        "-in" "${FILES}/attached_skip_verify.exe")
+    set_tests_properties("verify_attached_skip_verify_exe" PROPERTIES
+        DEPENDS "attached_skip_verify_exe")
+
+    # With page hashes, the output file is still read back
+    add_test(NAME "attached_skip_verify_pagehash_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
+        "-skip-verify"
+        "-sigin" "${FILES}/exe.der"
+        "-in" "${FILES}/unsigned.exe"
+        "-out" "${FILES}/attached_skip_verify_pagehash.exe")
+    # PASS_REGULAR_EXPRESSION ignores the exit code, so also match the success message
+    set_tests_properties("attached_skip_verify_pagehash_exe" PROPERTIES
+        DEPENDS "extract_der_exe"
+        PASS_REGULAR_EXPRESSION "Number of verified signatures: 1[\r\n]+Signature successfully attached")
+
+    # With -nest, the current signature is checked on the output file
+    add_test(NAME "attached_skip_verify_nest_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
+        "-nest"
+        "-skip-verify"
+        "-sigin" "${FILES}/signed_data_nopagehash_exe.der"
+        "-in" "${FILES}/signed.exe"
+        "-out" "${FILES}/attached_skip_verify_nest.exe")
+    set_tests_properties("attached_skip_verify_nest_exe" PROPERTIES
+        DEPENDS "signed_exe;signed_data_nopagehash_exe"
+        PASS_REGULAR_EXPRESSION "Number of verified signatures: 2[\r\n]+Signature successfully attached")
+
+    # The nested signatures of the attached signature are checked on the output file
+    add_test(NAME "nested_skip_verify_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "sign"
+        "-nest"
+        "-pkcs12" "${CERTS}/cert.p12"
+        "-readpass" "${CERTS}/password.txt"
+        "-time" "1556668800" # Signing time: May  1 00:00:00 2019 GMT
+        "-h" "sha512"
+        "-in" "${FILES}/attached_skip_verify.exe"
+        "-out" "${FILES}/nested_skip_verify.exe")
+    add_test(NAME "extract_nested_skip_verify_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "extract-signature"
+        "-in" "${FILES}/nested_skip_verify.exe"
+        "-out" "${FILES}/nested_skip_verify.der")
+    add_test(NAME "attached_skip_verify_nested_sigin_exe"
+        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
+        "-skip-verify"
+        "-sigin" "${FILES}/nested_skip_verify.der"
+        "-in" "${FILES}/unsigned.exe"
+        "-out" "${FILES}/attached_skip_verify_nested_sigin.exe")
+    set_tests_properties("nested_skip_verify_exe" PROPERTIES
+        DEPENDS "attached_skip_verify_exe")
+    set_tests_properties("extract_nested_skip_verify_exe" PROPERTIES
+        DEPENDS "nested_skip_verify_exe")
+    set_tests_properties("attached_skip_verify_nested_sigin_exe" PROPERTIES
+        DEPENDS "extract_nested_skip_verify_exe"
+        PASS_REGULAR_EXPRESSION "Number of verified signatures: 2[\r\n]+Signature successfully attached")
+
+    list(APPEND ALL_TESTS "data_nopagehash_exe" "signed_data_nopagehash_exe"
+        "attached_skip_verify_exe" "verify_attached_skip_verify_exe"
+        "attached_skip_verify_pagehash_exe"
+        "attached_skip_verify_nest_exe" "nested_skip_verify_exe"
+        "extract_nested_skip_verify_exe" "attached_skip_verify_nested_sigin_exe")
+
+    # Exit status, messages and output file of attach-signature on PE files
+    foreach(scenario "sha384_skip_verify" "mismatch" "nosigner" "write_failure")
+        add_test(NAME "attach_${scenario}_exe"
+            COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_attach.py" "${scenario}"
+            ${OSSLSIGNCODE} "${FILES}" "${CERTS}")
+        set_tests_properties("attach_${scenario}_exe" PROPERTIES
+            DEPENDS "start_server" SKIP_RETURN_CODE 77)
+        list(APPEND ALL_TESTS "attach_${scenario}_exe")
+    endforeach(scenario "sha384_skip_verify" "mismatch" "nosigner" "write_failure")
+
 
 ### Large PE files ###
     # Page hash buffer was sized from the file size, so a large file failed even when
@@ -600,8 +712,12 @@ if(Python3_FOUND AND NOT cryptography_error)
                 DEPENDS "start_server" TIMEOUT 300)
             set_tests_properties("large_${kind}_sign" PROPERTIES
                 DEPENDS "large_${kind}_create" TIMEOUT 900)
+            if(kind STREQUAL "wrap")
+                set_tests_properties("large_${kind}_sign" PROPERTIES
+                    PASS_REGULAR_EXPRESSION "The signed file would be larger than 4 GB")
+            endif(kind STREQUAL "wrap")
             list(APPEND ALL_TESTS "large_${kind}_create" "large_${kind}_sign")
-            # The signed "wrap" file is over 4 GB and cannot be opened again
+            # Signing the "wrap" file must fail because the output would exceed 4 GB
             if(NOT kind STREQUAL "wrap")
                 add_test(NAME "large_${kind}_verify"
                     COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
@@ -612,6 +728,15 @@ if(Python3_FOUND AND NOT cryptography_error)
                     DEPENDS "large_${kind}_sign" TIMEOUT 900)
                 list(APPEND ALL_TESTS "large_${kind}_verify")
             endif(NOT kind STREQUAL "wrap")
+            if(kind STREQUAL "wrap")
+                # The attached Certificate Table takes the output file over 4 GB
+                add_test(NAME "large_${kind}_attach"
+                    COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_attach.py" "size_limit"
+                    ${OSSLSIGNCODE} "${FILES}" "${CERTS}")
+                set_tests_properties("large_${kind}_attach" PROPERTIES
+                    DEPENDS "large_${kind}_create" TIMEOUT 900)
+                list(APPEND ALL_TESTS "large_${kind}_attach")
+            endif(kind STREQUAL "wrap")
             set(OUTPUT_FILES ${OUTPUT_FILES}
                 "${FILES}/large_${kind}.exe" "${FILES}/large_${kind}_signed.exe")
         endforeach(kind "section" "overlay" "wrap")
@@ -859,6 +984,13 @@ if(Python3_FOUND AND NOT cryptography_error)
         set(OUTPUT_FILES ${OUTPUT_FILES} "${FILES}/jreq.tsq")
         set(OUTPUT_FILES ${OUTPUT_FILES} "${FILES}/jresp.tsr")
     endforeach(ext ${extensions_all})
+
+    set(OUTPUT_FILES ${OUTPUT_FILES}
+        "${FILES}/data_nopagehash_exe.der" "${FILES}/signed_data_nopagehash_exe.der"
+        "${FILES}/attached_skip_verify.exe" "${FILES}/attached_skip_verify_pagehash.exe"
+        "${FILES}/attached_skip_verify_nosigner.exe" "${FILES}/attached_skip_verify_nest.exe"
+        "${FILES}/nested_skip_verify.exe" "${FILES}/nested_skip_verify.der"
+        "${FILES}/attached_skip_verify_nested_sigin.exe")
 
     add_test(NAME "remove_files"
         COMMAND ${CMAKE_COMMAND} -E rm -f ${OUTPUT_FILES})

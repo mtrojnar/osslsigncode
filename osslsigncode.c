@@ -3717,6 +3717,74 @@ static int check_attached_data(GLOBAL_OPTIONS *options)
 }
 
 /*
+ * Check if a signer has any SPC_NESTED_SIGNATURE_OBJID attribute, even an empty one.
+ * signature_list_create() walks all of them, unlike nested_signatures_number_get().
+ * CMD_ATTACH command specific
+ * [in] si: PKCS#7 signer info
+ * [returns] 1 if there is such an attribute, 0 otherwise
+ */
+static int signer_has_nested_attribute(PKCS7_SIGNER_INFO *si)
+{
+    int i, nid = OBJ_txt2nid(SPC_NESTED_SIGNATURE_OBJID);
+    STACK_OF(X509_ATTRIBUTE) *unauth_attr = PKCS7_get_attributes(si);
+
+    for (i = 0; i < X509at_get_attr_count(unauth_attr); i++) {
+        X509_ATTRIBUTE *attr = X509at_get_attr(unauth_attr, i);
+
+        if (OBJ_obj2nid(X509_ATTRIBUTE_get0_object(attr)) == nid)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * Check that the attached signature will be the only signature of the output
+ * file, with a single signer and no nested signature attribute: the digest
+ * verified while writing the file then covers every signature that
+ * check_attached_data() would verify.
+ * CMD_ATTACH command specific
+ * [in] p7: PKCS#7 signature to attach
+ * [in] cursig: current signature, when attached with -nest
+ * [returns] 1 if p7 is the only signature, 0 otherwise
+ */
+static int attached_signature_is_single(PKCS7 *p7, PKCS7 *cursig)
+{
+    STACK_OF(PKCS7_SIGNER_INFO) *signer_info = PKCS7_get_signer_info(p7);
+
+    return !cursig && sk_PKCS7_SIGNER_INFO_num(signer_info) == 1
+        && !signer_has_nested_attribute(sk_PKCS7_SIGNER_INFO_value(signer_info, 0));
+}
+
+/*
+ * Set the message digest BIO to the digest algorithm of a signature.
+ * CMD_ATTACH command specific
+ * [out] hash: message digest BIO
+ * [in] p7: PKCS#7 signature
+ * [returns] 0 on error or 1 on success
+ */
+static int hash_md_set_from_pkcs7(BIO *hash, PKCS7 *p7)
+{
+    int ret, mdtype = -1;
+    const EVP_MD *md;
+    u_char mdbuf[EVP_MAX_MD_SIZE];
+
+    if (!pkcs7_get_content_digest(p7, mdbuf, &mdtype))
+        return 0; /* FAILED */
+    md = EVP_get_digestbynid(mdtype);
+    if (!md)
+        return 0; /* FAILED */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-qual"
+#endif
+    ret = BIO_set_md(hash, md) > 0;
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    return ret;
+}
+
+/*
  * [in, out] options: structure holds the input data
  * [returns] none
  */
@@ -3838,6 +3906,7 @@ static void usage(const char *argv0, const char *cmd)
         printf("%1sattach-signature [ -sigin ] <file>\n", "");
         printf("%12s[ -h {md5,sha1,sha2(56),sha384,sha512} ]\n", "");
         printf("%12s[ -nest ]\n", "");
+        printf("%12s[ -skip-verify ]\n", "");
         printf("%12s[ -add-msi-dse ]\n", "");
         printf("%12s[ -in ] <file> [ -out ] <file>\n\n", "");
     }
@@ -3929,6 +3998,7 @@ static void help_for(const char *argv0, const char *cmd)
     const char *cmds_readpass[] = {"sign", NULL};
     const char *cmds_require_leaf_hash[] = {"verify", NULL};
     const char *cmds_sigin[] = {"attach-signature", NULL};
+    const char *cmds_skip_verify[] = {"attach-signature", NULL};
     const char *cmds_time[] = {"sign", "verify", NULL};
     const char *cmds_ignore_timestamp[] = {"verify", NULL};
     const char *cmds_ignore_cdp[] = {"verify", NULL};
@@ -4087,6 +4157,10 @@ static void help_for(const char *argv0, const char *cmd)
     }
     if (on_list(cmd, cmds_sigin))
         printf("%-24s= a file containing the signature to be attached\n", "-sigin");
+    if (on_list(cmd, cmds_skip_verify)) {
+        printf("%-24s= skip the Authenticode verification pass of the output file, if the digest\n", "-skip-verify");
+        printf("%26swas verified while writing it (a single PE signature without page hashes)\n", "");
+    }
     if (on_list(cmd, cmds_ignore_timestamp))
         printf("%-24s= disable verification of the Timestamp Server signature\n", "-ignore-timestamp");
     if (on_list(cmd, cmds_ignore_cdp))
@@ -5062,6 +5136,8 @@ static int main_configure(int argc, char **argv, GLOBAL_OPTIONS *options)
             }
         } else if ((cmd == CMD_SIGN || cmd == CMD_ATTACH) && !strcmp(*argv, "-nest")) {
             options->nest = 1;
+        } else if ((cmd == CMD_ATTACH) && !strcmp(*argv, "-skip-verify")) {
+            options->skip_verify = 1;
         } else if ((cmd == CMD_ADD || cmd == CMD_VERIFY) && !strcmp(*argv, "-index")) {
             char *tmp_str;
             if (--argc < 1 ) {
@@ -5306,6 +5382,8 @@ static int main_execute(int argc, char **argv)
     BIO *outdata = NULL;
     BIO *hash = NULL;
     int ret = -1;
+    int digest_verified = 0;
+    int skip_requested = 0;
 
     /* reset options */
     memset(&options, 0, sizeof(GLOBAL_OPTIONS));
@@ -5398,7 +5476,10 @@ static int main_execute(int argc, char **argv)
             DO_EXIT_0("Unable to remove existing signature\n");
         }
         if (ctx->format->update_data_size) {
-            ctx->format->update_data_size(ctx, outdata, NULL);
+            ret = ctx->format->update_data_size(ctx, outdata, NULL);
+            if (ret) {
+                DO_EXIT_0("Unable to update the output file\n");
+            }
         }
         goto skip_signing;
     } else if (options.cmd == CMD_ADD) {
@@ -5436,9 +5517,24 @@ static int main_execute(int argc, char **argv)
         if (!p7) {
             DO_EXIT_0("Unable to extract valid signature\n");
         }
+        if (ctx->format->verify_processed_digest && !hash_md_set_from_pkcs7(hash, p7)) {
+            DO_EXIT_0("Unable to set the message digest of BIO\n");
+        }
         if (ctx->format->process_data) {
             if (!ctx->format->process_data(ctx, hash, outdata)) {
                 DO_EXIT_0("Unable to read input file\n");
+            }
+        }
+        /* the readback can only be skipped for a single signature */
+        skip_requested = options.skip_verify;
+        if (options.skip_verify && !attached_signature_is_single(p7, cursig))
+            options.skip_verify = 0;
+        /* reject a signature of another file before writing it */
+        if (ctx->format->verify_processed_digest) {
+            digest_verified = ctx->format->verify_processed_digest(ctx, hash, p7);
+            if (!digest_verified) {
+                ret = 1; /* FAILED */
+                DO_EXIT_0("Signature mismatch\n");
             }
         }
     } else if (options.cmd == CMD_SIGN) {
@@ -5496,7 +5592,15 @@ static int main_execute(int argc, char **argv)
         }
     }
     if (ctx->format->update_data_size) {
-        ctx->format->update_data_size(ctx, outdata, p7);
+        ret = ctx->format->update_data_size(ctx, outdata, p7);
+        if (ret) {
+            DO_EXIT_0("Unable to update the output file\n");
+        }
+    }
+    /* a write error would otherwise only be detected by check_attached_data() */
+    if (options.skip_verify && digest_verified == 2 && BIO_flush(outdata) <= 0) {
+        ret = 1; /* FAILED */
+        DO_EXIT_0("Unable to write the output file\n");
     }
 
 skip_signing:
@@ -5506,7 +5610,10 @@ skip_signing:
         outdata = NULL;
     }
     if (!ret && options.cmd == CMD_ATTACH) {
-        ret = check_attached_data(&options);
+        if (skip_requested && !(options.skip_verify && digest_verified == 2))
+            printf("Warning: -skip-verify is only supported for a single PE signature without page hashes\n");
+        if (!options.skip_verify || digest_verified != 2)
+            ret = check_attached_data(&options);
         if (!ret) {
             printf("Signature successfully attached\n");
         } else {
