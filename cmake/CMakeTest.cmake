@@ -606,8 +606,12 @@ if(Python3_FOUND AND NOT cryptography_error)
                 DEPENDS "start_server" TIMEOUT 300)
             set_tests_properties("large_${kind}_sign" PROPERTIES
                 DEPENDS "large_${kind}_create" TIMEOUT 900)
+            if(kind STREQUAL "wrap")
+                set_tests_properties("large_${kind}_sign" PROPERTIES
+                    PASS_REGULAR_EXPRESSION "The signed file would be larger than 4 GB")
+            endif(kind STREQUAL "wrap")
             list(APPEND ALL_TESTS "large_${kind}_create" "large_${kind}_sign")
-            # The signed "wrap" file is over 4 GB and cannot be opened again
+            # Signing the "wrap" file must fail because the output would exceed 4 GB
             if(NOT kind STREQUAL "wrap")
                 add_test(NAME "large_${kind}_verify"
                     COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "verify"
