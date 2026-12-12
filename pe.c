@@ -421,8 +421,10 @@ static int pe_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
     };
 
     len = i2d_PKCS7(p7, NULL);
-    if (!pe_cert_table_size(ctx, len, &size)
-        || (p = OPENSSL_malloc((size_t)len)) == NULL) {
+    if (!pe_cert_table_size(ctx, len, &size))
+        return 1; /* FAILED */
+    p = OPENSSL_malloc((size_t)len);
+    if (p == NULL) {
         fprintf(stderr, "i2d_PKCS memory allocation failed: %d\n", len);
         return 1; /* FAILED */
     }
@@ -710,8 +712,10 @@ static int pe_cert_table_size(FILE_FORMAT_CTX *ctx, int len, uint32_t *size)
 {
     uint64_t total;
 
-    if (len <= 0)
+    if (len <= 0) {
+        fprintf(stderr, "Unable to encode the PKCS#7 signature: %d\n", len);
         return 0; /* FAILED */
+    }
     total = (uint64_t)len + 8 + (uint64_t)(len % 8 ? 8 - len % 8 : 0);
     if (total > UINT32_MAX - ctx->pe_ctx->fileend) {
         fprintf(stderr, "The signed file would be larger than 4 GB\n");
