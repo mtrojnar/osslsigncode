@@ -595,7 +595,7 @@ if(Python3_FOUND AND NOT cryptography_error)
         "-in" "${FILES}/data_nopagehash_exe.der"
         "-out" "${FILES}/signed_data_nopagehash_exe.der")
     set_tests_properties("signed_data_nopagehash_exe" PROPERTIES
-        DEPENDS "data_nopagehash_exe")
+        DEPENDS "start_server;data_nopagehash_exe")
     add_test(NAME "attached_skip_verify_exe"
         COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
         "-skip-verify"
