@@ -5506,6 +5506,7 @@ static int main_execute(int argc, char **argv)
         if (ctx->format->verify_processed_digest) {
             digest_verified = ctx->format->verify_processed_digest(ctx, hash, p7);
             if (!digest_verified) {
+                ret = 1; /* FAILED */
                 DO_EXIT_0("Signature mismatch\n");
             }
             if (digest_verified == 2 && !attached_signature_is_single(p7, cursig))
