@@ -739,6 +739,15 @@ if(Python3_FOUND AND NOT cryptography_error)
                     DEPENDS "large_${kind}_sign" TIMEOUT 900)
                 list(APPEND ALL_TESTS "large_${kind}_verify")
             endif(NOT kind STREQUAL "wrap")
+            if(kind STREQUAL "wrap")
+                # The attached Certificate Table takes the output file over 4 GB
+                add_test(NAME "large_${kind}_attach"
+                    COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_attach.py" "size_limit"
+                    ${OSSLSIGNCODE} "${FILES}" "${CERTS}")
+                set_tests_properties("large_${kind}_attach" PROPERTIES
+                    DEPENDS "large_${kind}_create" TIMEOUT 900)
+                list(APPEND ALL_TESTS "large_${kind}_attach")
+            endif(kind STREQUAL "wrap")
             set(OUTPUT_FILES ${OUTPUT_FILES}
                 "${FILES}/large_${kind}.exe" "${FILES}/large_${kind}_signed.exe")
         endforeach(kind "section" "overlay" "wrap")

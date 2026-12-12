@@ -9,6 +9,9 @@ Scenarios:
                       from the signature, and the output file is not read back
   mismatch            attach the signature of a PE file to another PE file,
                       with and without -skip-verify: no output file is kept
+  size_limit          attach a signature that takes the output file over 4 GB
+                      (needs large_wrap.exe from make_large_pe.py): the file is
+                      rejected, with and without -skip-verify
   write_failure       make the write of the output file fail after the PE file
                       is copied: no output file is kept (POSIX only)
 """
@@ -40,15 +43,16 @@ class Tool:
         """Return the path of a file in the work directory."""
         return os.path.join(self.work, name)
 
-    def signature(self, pe_file, digest, name):
+    def signature(self, pe_file, digest, name, description=""):
         """Create a signature of a PE file, without page hashes."""
         data = self.path(name + "_data.der")
         signed = self.path(name + ".der")
+        opus = ["-n", description] if description else []
         status, out = self.run("extract-data", "-h", digest, "-in", pe_file, "-out", data)
         expect(status == 0, "extract-data failed", out)
         status, out = self.run("sign", "-pkcs12", os.path.join(self.certs, "cert.p12"),
                                "-readpass", os.path.join(self.certs, "password.txt"),
-                               "-time", SIGNING_TIME, "-h", digest, "-in", data, "-out", signed)
+                               "-time", SIGNING_TIME, "-h", digest, *opus, "-in", data, "-out", signed)
         expect(status == 0, "sign failed", out)
         return signed
 
@@ -121,7 +125,22 @@ def write_failure(tool):
         expect(not os.path.exists(attached), "output file left with {}".format(options), out)
 
 
-SCENARIOS = {"sha384_skip_verify": sha384_skip_verify, "mismatch": mismatch, "write_failure": write_failure}
+def size_limit(tool):
+    """The output file must not exceed 4 GB, as the PE Certificate Table offset is 32 bits."""
+    large = os.path.join(tool.files, "large_wrap.exe")
+    # a signature larger than the space left in the file, which is about 3 KB
+    signature = tool.signature(large, "sha256", "sha256", description="A" * 4096)
+    for options in ([], ["-skip-verify"]):
+        attached = tool.path("attached" + "".join(options) + ".exe")
+        status, out = tool.run("attach-signature", *options, "-sigin", signature,
+                               "-in", large, "-out", attached)
+        expect(status > 0, "exit status {} with {}".format(status, options), out)
+        expect("larger than 4 GB" in out, "no size error with {}".format(options), out)
+        expect(not os.path.exists(attached), "output file left with {}".format(options), out)
+
+
+SCENARIOS = {"sha384_skip_verify": sha384_skip_verify, "mismatch": mismatch, "size_limit": size_limit,
+             "write_failure": write_failure}
 
 
 def main() -> None:
