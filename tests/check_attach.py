@@ -9,6 +9,8 @@ Scenarios:
                       from the signature, and the output file is not read back
   mismatch            attach the signature of a PE file to another PE file,
                       with and without -skip-verify: no output file is kept
+  nosigner            attach unsigned data with -skip-verify: the readback is not
+                      skipped and rejects the file, which is removed
   size_limit          attach a signature that takes the output file over 4 GB
                       (needs large_wrap.exe from make_large_pe.py): the file is
                       rejected, with and without -skip-verify
@@ -125,6 +127,19 @@ def write_failure(tool):
         expect(not os.path.exists(attached), "output file left with {}".format(options), out)
 
 
+def nosigner(tool):
+    """Without a signer, the output file is read back and rejected."""
+    unsigned = os.path.join(tool.files, "unsigned.exe")
+    data = tool.path("data.der")
+    status, out = tool.run("extract-data", "-h", "sha256", "-in", unsigned, "-out", data)
+    expect(status == 0, "extract-data failed", out)
+    attached = tool.path("attached.exe")
+    status, out = tool.run("attach-signature", "-skip-verify", "-sigin", data, "-in", unsigned, "-out", attached)
+    expect(status > 0, "exit status {}".format(status), out)
+    expect("Failed to create signature list" in out, "no signature list error", out)
+    expect(not os.path.exists(attached), "output file left", out)
+
+
 def size_limit(tool):
     """The output file must not exceed 4 GB, as the PE Certificate Table offset is 32 bits."""
     large = os.path.join(tool.files, "large_wrap.exe")
@@ -139,7 +154,7 @@ def size_limit(tool):
         expect(not os.path.exists(attached), "output file left with {}".format(options), out)
 
 
-SCENARIOS = {"sha384_skip_verify": sha384_skip_verify, "mismatch": mismatch, "size_limit": size_limit,
+SCENARIOS = {"sha384_skip_verify": sha384_skip_verify, "mismatch": mismatch, "nosigner": nosigner, "size_limit": size_limit,
              "write_failure": write_failure}
 
 
