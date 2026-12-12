@@ -698,7 +698,7 @@ int compare_digests(u_char *mdbuf, u_char *cmdbuf, int mdtype)
  * Safely extract digest from SpcIndirectDataContent with bounds checking.
  * This function validates that the digest length from the ASN.1 structure
  * does not exceed the destination buffer size, preventing buffer overflows
- * from maliciously crafted signatures.
+ * from maliciously crafted signatures, and equals the size of the digest algorithm.
  * [in] idc: parsed SpcIndirectDataContent structure
  * [out] mdbuf: output buffer (must be at least EVP_MAX_MD_SIZE bytes)
  * [out] mdtype: digest algorithm NID
@@ -708,6 +708,7 @@ int spc_indirect_data_content_get_digest(SpcIndirectDataContent *idc, u_char *md
 {
     ASN1_OCTET_STRING *digest_asn1;
     const unsigned char *digest_data;
+    const EVP_MD *md;
     int digest_len;
 
     if (!idc || !idc->messageDigest || !idc->messageDigest->digest ||
@@ -724,8 +725,14 @@ int spc_indirect_data_content_get_digest(SpcIndirectDataContent *idc, u_char *md
         return -1; /* FAILED */
     }
 
-    digest_data = ASN1_STRING_get0_data((ASN1_STRING *)digest_asn1);
     *mdtype = OBJ_obj2nid(idc->messageDigest->digestAlgorithm->algorithm);
+    md = EVP_get_digestbynid(*mdtype);
+    if (!md || digest_len != EVP_MD_size(md)) {
+        fprintf(stderr, "Invalid digest length in signature: %d (algorithm %s)\n",
+            digest_len, OBJ_nid2sn(*mdtype));
+        return -1; /* FAILED */
+    }
+    digest_data = ASN1_STRING_get0_data((ASN1_STRING *)digest_asn1);
     memcpy(mdbuf, digest_data, (size_t)digest_len);
     return digest_len; /* OK */
 }
