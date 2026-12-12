@@ -628,17 +628,6 @@ if(Python3_FOUND AND NOT cryptography_error)
         DEPENDS "extract_der_exe"
         PASS_REGULAR_EXPRESSION "Number of verified signatures: 1[\r\n]+Signature successfully attached")
 
-    # Without a signer, the output file is still read back, and rejected
-    add_test(NAME "attached_skip_verify_nosigner_exe"
-        COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
-        "-skip-verify"
-        "-sigin" "${FILES}/data_nopagehash_exe.der"
-        "-in" "${FILES}/unsigned.exe"
-        "-out" "${FILES}/attached_skip_verify_nosigner.exe")
-    set_tests_properties("attached_skip_verify_nosigner_exe" PROPERTIES
-        DEPENDS "data_nopagehash_exe"
-        PASS_REGULAR_EXPRESSION "Failed to create signature list")
-
     # With -nest, the current signature is checked on the output file
     add_test(NAME "attached_skip_verify_nest_exe"
         COMMAND ${Python3_EXECUTABLE} ${EXEC} ${OSSLSIGNCODE} "attach-signature"
@@ -681,19 +670,19 @@ if(Python3_FOUND AND NOT cryptography_error)
 
     list(APPEND ALL_TESTS "data_nopagehash_exe" "signed_data_nopagehash_exe"
         "attached_skip_verify_exe" "verify_attached_skip_verify_exe"
-        "attached_skip_verify_pagehash_exe" "attached_skip_verify_nosigner_exe"
+        "attached_skip_verify_pagehash_exe"
         "attached_skip_verify_nest_exe" "nested_skip_verify_exe"
         "extract_nested_skip_verify_exe" "attached_skip_verify_nested_sigin_exe")
 
     # Exit status, messages and output file of attach-signature on PE files
-    foreach(scenario "sha384_skip_verify" "mismatch" "write_failure")
+    foreach(scenario "sha384_skip_verify" "mismatch" "nosigner" "write_failure")
         add_test(NAME "attach_${scenario}_exe"
             COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_attach.py" "${scenario}"
             ${OSSLSIGNCODE} "${FILES}" "${CERTS}")
         set_tests_properties("attach_${scenario}_exe" PROPERTIES
             DEPENDS "start_server" SKIP_RETURN_CODE 77)
         list(APPEND ALL_TESTS "attach_${scenario}_exe")
-    endforeach(scenario "sha384_skip_verify" "mismatch" "write_failure")
+    endforeach(scenario "sha384_skip_verify" "mismatch" "nosigner" "write_failure")
 
 
 ### Large PE files ###
