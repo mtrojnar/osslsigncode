@@ -53,7 +53,7 @@ static int cab_remove_pkcs7(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
 static int cab_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
 static PKCS7 *cab_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash);
 static int cab_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
-static void cab_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
+static int cab_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
 static void cab_bio_free(BIO *hash, BIO *outdata);
 static void cab_ctx_cleanup(FILE_FORMAT_CTX *ctx);
 static int cab_is_detaching_supported(void);
@@ -547,9 +547,9 @@ static int cab_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
  * [in, out] ctx: structure holds input and output data
  * [out] outdata: outdata file BIO
  * [in] p7: PKCS#7 signature
- * [returns] none
+ * [returns] 1 on error or 0 on success
  */
-static void cab_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
+static int cab_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
 {
     int len, padlen;
     u_char buf[] = {
@@ -562,13 +562,14 @@ static void cab_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
     if (!p7) {
         /* CMD_REMOVE
          * additional header does not exist so additional data size is unused */
-        return;
+        return 0; /* OK */
     }
     (void)BIO_seek(outdata, 0x30);
     len = i2d_PKCS7(p7, NULL);
     padlen = len % 8 ? 8 - len % 8 : 0;
     PUT_UINT32_LE(len + padlen, buf);
     BIO_write(outdata, buf, 4);
+    return 0; /* OK */
 }
 
 /*
