@@ -712,7 +712,7 @@ static int pe_cert_table_size(FILE_FORMAT_CTX *ctx, int len, uint32_t *size)
 
     if (len <= 0)
         return 0; /* FAILED */
-    total = (uint64_t)len + 8 + (len % 8 ? 8 - len % 8 : 0);
+    total = (uint64_t)len + 8 + (uint64_t)(len % 8 ? 8 - len % 8 : 0);
     if (total > UINT32_MAX - ctx->pe_ctx->fileend) {
         fprintf(stderr, "The signed file would be larger than 4 GB\n");
         return 0; /* FAILED */
