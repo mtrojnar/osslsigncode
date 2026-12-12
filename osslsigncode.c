@@ -3717,9 +3717,31 @@ static int check_attached_data(GLOBAL_OPTIONS *options)
 }
 
 /*
+ * Check if a signer has any SPC_NESTED_SIGNATURE_OBJID attribute, even an empty one.
+ * signature_list_create() walks all of them, unlike nested_signatures_number_get().
+ * CMD_ATTACH command specific
+ * [in] si: PKCS#7 signer info
+ * [returns] 1 if there is such an attribute, 0 otherwise
+ */
+static int signer_has_nested_attribute(PKCS7_SIGNER_INFO *si)
+{
+    int i, nid = OBJ_txt2nid(SPC_NESTED_SIGNATURE_OBJID);
+    STACK_OF(X509_ATTRIBUTE) *unauth_attr = PKCS7_get_attributes(si);
+
+    for (i = 0; i < X509at_get_attr_count(unauth_attr); i++) {
+        X509_ATTRIBUTE *attr = X509at_get_attr(unauth_attr, i);
+
+        if (OBJ_obj2nid(X509_ATTRIBUTE_get0_object(attr)) == nid)
+            return 1;
+    }
+    return 0;
+}
+
+/*
  * Check that the attached signature will be the only signature of the output
- * file, with a single signer: the digest verified while writing the file then
- * covers every signature that check_attached_data() would verify.
+ * file, with a single signer and no nested signature attribute: the digest
+ * verified while writing the file then covers every signature that
+ * check_attached_data() would verify.
  * CMD_ATTACH command specific
  * [in] p7: PKCS#7 signature to attach
  * [in] cursig: current signature, when attached with -nest
@@ -3730,7 +3752,7 @@ static int attached_signature_is_single(PKCS7 *p7, PKCS7 *cursig)
     STACK_OF(PKCS7_SIGNER_INFO) *signer_info = PKCS7_get_signer_info(p7);
 
     return !cursig && sk_PKCS7_SIGNER_INFO_num(signer_info) == 1
-        && nested_signatures_number_get(p7) == 0;
+        && !signer_has_nested_attribute(sk_PKCS7_SIGNER_INFO_value(signer_info, 0));
 }
 
 /*
