@@ -141,9 +141,10 @@ replacing the primary one, if the file format supports nested signatures.
 
 The output file is then read back to check that its digest matches the
 attached signature.  For PE files, this digest is already verified while the
-output file is written; with `-skip-verify`, the output file is not read back
-when the attached signature has a single signer, no page hashes and no nested
-signatures, and is not attached with `-nest`.
+output file is written; with `-skip-verify`, the Authenticode verification
+pass over the output file is skipped when the attached signature has a single
+signer, no page hashes and no nested signatures, and is not attached with
+`-nest`.
 
 ## `extract-signature`
 
@@ -287,8 +288,9 @@ build.
 : Write PKCS#7 output in PEM format instead of DER.
 
 `-skip-verify`  
-: For `attach-signature` on PE files, do not read the output file back to
-  check its digest, which was already verified while writing it.  Ignored,
+: For `attach-signature` on PE files, skip the Authenticode verification pass
+  over the output file, as its digest was already verified while writing it.
+  The PE checksum is still computed from the output file.  Ignored,
   with a warning, unless the attached signature has a single signer, no page
   hashes and no nested signatures, and is not attached with `-nest`.
 
