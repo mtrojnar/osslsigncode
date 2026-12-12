@@ -374,11 +374,11 @@ static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
  * Compare the message digest computed by pe_process_data() with the message
  * digest of the signature: pe_process_data() writes to the hash BIO exactly
  * the data covered by the Authenticode digest of the output file.
- * [in] ctx: structure holds input and output data (unused)
+ * [in] ctx: structure holds input and output data
  * [in] hash: message digest BIO, set to the digest algorithm of p7
  * [in] p7: PKCS#7 signature
- * [returns] 0 on error, 1 if the digest matches, 2 if the digest matches
- *           and p7 has no page hash left to verify on the output file
+ * [returns] 0 on error, 1 if the digest matches, 2 if the digest matches,
+ *           the readback is skipped and p7 has no page hash left to verify
  */
 static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7)
 {
@@ -387,9 +387,6 @@ static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7
     u_char mdbuf[EVP_MAX_MD_SIZE];
     u_char cmdbuf[EVP_MAX_MD_SIZE];
     u_char *ph = NULL;
-
-    /* squash the unused parameter warning */
-    (void)ctx;
 
     if (!pkcs7_get_content_digest(p7, mdbuf, &mdtype)) {
         fprintf(stderr, "Failed to extract current message digest\n\n");
@@ -403,6 +400,8 @@ static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7
     }
     if (!compare_digests(mdbuf, cmdbuf, mdtype))
         return 0; /* FAILED */
+    if (!ctx->options->skip_verify)
+        return 1; /* OK, the output file is read back */
     if (!pkcs7_get_page_hash(p7, &ph, &phlen, &phtype))
         return 1; /* OK, but the output file has to be checked */
     if (ph) {
