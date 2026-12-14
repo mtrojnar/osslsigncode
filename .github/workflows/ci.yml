@@ -124,7 +124,6 @@ jobs:
         key: ${{matrix.id}}-v2-${{steps.vcpkg-inputs.outputs.image}}-${{steps.vcpkg-inputs.outputs.revision}}-${{hashFiles('vcpkg.json')}}
         restore-keys: |
           ${{matrix.id}}-v2-${{steps.vcpkg-inputs.outputs.image}}-${{steps.vcpkg-inputs.outputs.revision}}-
-          ${{matrix.id}}-v2-${{steps.vcpkg-inputs.outputs.image}}-
 
     # Older archives remain useful: vcpkg validates each package's ABI itself.
     - name: Restore older vcpkg archives
