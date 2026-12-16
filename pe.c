@@ -55,6 +55,7 @@ static PKCS7 *pe_pkcs7_extract(FILE_FORMAT_CTX *ctx);
 static PKCS7 *pe_pkcs7_extract_to_nest(FILE_FORMAT_CTX *ctx);
 static int pe_remove_pkcs7(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
 static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata);
+static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7);
 static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash);
 static int pe_append_pkcs7(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
 static int pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7);
@@ -74,6 +75,7 @@ FILE_FORMAT file_format_pe = {
     .pkcs7_extract_to_nest = pe_pkcs7_extract_to_nest,
     .remove_pkcs7 = pe_remove_pkcs7,
     .process_data = pe_process_data,
+    .verify_processed_digest = pe_verify_processed_digest,
     .pkcs7_signature_new = pe_pkcs7_signature_new,
     .append_pkcs7 = pe_append_pkcs7,
     .update_data_size = pe_update_data_size,
@@ -366,6 +368,51 @@ static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
         return 0; /* FAILED */
     }
     return 1; /* OK */
+}
+
+/*
+ * Compare the message digest computed by pe_process_data() with the message
+ * digest of the signature: pe_process_data() writes to the hash BIO exactly
+ * the data covered by the Authenticode digest of the output file.
+ * [in] ctx: structure holds input and output data
+ * [in] hash: message digest BIO, set to the digest algorithm of p7
+ * [in] p7: PKCS#7 signature
+ * [returns] 0 on error, 1 if the digest matches, 2 if the digest matches,
+ *           the readback is skipped and p7 has no page hash left to verify
+ */
+static int pe_verify_processed_digest(FILE_FORMAT_CTX *ctx, BIO *hash, PKCS7 *p7)
+{
+    int mdtype = -1, phtype = -1, phlen = 0;
+    const EVP_MD *md = NULL;
+    u_char mdbuf[EVP_MAX_MD_SIZE];
+    u_char cmdbuf[EVP_MAX_MD_SIZE];
+    u_char *ph = NULL;
+
+    if (!pkcs7_get_content_digest(p7, mdbuf, &mdtype)) {
+        fprintf(stderr, "Failed to extract current message digest\n\n");
+        return 0; /* FAILED */
+    }
+    /* hash_md_set_from_pkcs7() set the hash BIO to this algorithm */
+    md = EVP_get_digestbynid(mdtype);
+    if (!md || BIO_gets(hash, (char *)cmdbuf, EVP_MAX_MD_SIZE) != EVP_MD_size(md)) {
+        fprintf(stderr, "Failed to calculate message digest\n\n");
+        return 0; /* FAILED */
+    }
+    if (memcmp(mdbuf, cmdbuf, (size_t)EVP_MD_size(md))) {
+        compare_digests(mdbuf, cmdbuf, mdtype); /* print the mismatch */
+        return 0; /* FAILED */
+    }
+    /* the readback prints the digests again, unless it is skipped */
+    if (!ctx->options->skip_verify)
+        return 1; /* OK, the output file is read back */
+    if (!pkcs7_get_page_hash(p7, &ph, &phlen, &phtype))
+        return 1; /* OK, but the output file has to be checked */
+    if (ph) {
+        OPENSSL_free(ph);
+        return 1; /* OK, but the page hash has to be verified */
+    }
+    compare_digests(mdbuf, cmdbuf, mdtype);
+    return 2; /* OK */
 }
 
 /*
