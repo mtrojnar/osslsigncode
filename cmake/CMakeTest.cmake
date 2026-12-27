@@ -46,6 +46,7 @@ if(Python3_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_certificates.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_large_pe.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_crafted_timestamps.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pe_uefi.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pe_checksum.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_msi_tree.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/start_server.py"
@@ -323,6 +324,15 @@ if(Python3_FOUND AND NOT cryptography_error)
         set(OUTPUT_FILES ${OUTPUT_FILES}
             "${FILES}/checksum_${case}.exe" "${FILES}/checksum_${case}_signed.exe")
     endforeach(case ${checksum_cases})
+
+
+### PE UEFI hashing ###
+
+    add_test(NAME "pe_uefi_digest"
+        COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_pe_uefi.py"
+        ${OSSLSIGNCODE} "${FILES}/unsigned.exe" "${CERTS}")
+    set_tests_properties("pe_uefi_digest" PROPERTIES DEPENDS "start_server")
+    list(APPEND ALL_TESTS "pe_uefi_digest")
 
 
 ### MSI storages ###
