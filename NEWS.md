@@ -1,5 +1,7 @@
 # osslsigncode change log
 
+### 2.18 (unreleased)
+
 ### 2.17 (2026.12.27)
 
 **Security fixes**
