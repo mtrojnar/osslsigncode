@@ -1,18 +1,23 @@
 # osslsigncode change log
 
-### 2.17 (unreleased)
+### 2.17 (2026.12.27)
 
 **Security fixes**
 
 - updated the Microsoft CA bundle to exclude roots removed from Microsoft's
   trust list, including the eMudhra roots and the affected Sectigo AAA
-  Certificate Services certificate; future refreshes check Microsoft's signed
-  AuthRoot list
-- fixed revocation checking of signer and timestamp certificate chains, which
-  skipped every CA certificate and accepted signatures issued under a revoked
-  intermediate CA; a missing CRL for a CA certificate is now reported as a
-  warning, and its revocation status is not checked (thanks to SecBuddyF of
-  Tencent Keen Security Lab for reporting the issue)
+  Certificate Services certificate
+- extended revocation checks to CA certificates in signer and timestamp
+  chains when the relevant CRLs are available; a missing CA CRL produces a
+  warning (reported by SecBuddyF of Tencent Keen Security Lab, with
+  Hy4-preview from HY-CyberTeam)
+- rejected APPX signatures that do not cover the package hashes
+- required nested CAT signatures to cover the same content as the catalog
+  (reported by SecBuddyF of Tencent Keen Security Lab, with Hy4-preview from
+  HY-CyberTeam)
+- rejected unsigned content within or after a script's signature block
+  (reported by SecBuddyF of Tencent Keen Security Lab, with Hy4-preview from
+  HY-CyberTeam)
 
 **Other user-visible changes**
 
@@ -23,15 +28,18 @@
   and timestamp responses, or creating signature content
 - added a warning when a signer or timestamp certificate lists CRL
   Distribution Points, but none with an http:// URL, so its revocation
-  status is not checked online (thanks to SecBuddyF of Tencent Keen
-  Security Lab for reporting the issue)
+  status is not checked online (reported by SecBuddyF of Tencent Keen
+  Security Lab, with Hy4-preview from HY-CyberTeam)
 - fixed excessive CPU use when parsing malformed MSI sector chains and
   incorrect rejection of valid chains that link to sector 0
 - added `--pe-digest uefi` to sign and verify PE images with section gaps
   compatibly with sbsigntools; Windows hashing remains the default
-- added the "-skip-verify" option to attach-signature to skip the Authenticode
-  verification pass of a PE output file whose digest was already verified
-  while writing it
+- rejected `attach-signature -nest` when the new signature was made for a
+  different file
+- calculated the PE checksum while writing the file to avoid rereading it,
+  and rejected PE output of 4 GiB or larger
+- added `attach-signature -skip-verify` to skip the Authenticode readback
+  for eligible PE signatures whose digest was already checked while writing
 
 ### 2.16 (2026.11.13)
 
