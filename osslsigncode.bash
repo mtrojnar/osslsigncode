@@ -14,7 +14,7 @@ _comp_cmd_osslsigncode()
     local commands command options timestamps rfc3161
 
     commands="--help --version -v
-        sign add attach-signature extract-signature remove-signature verify"
+        sign add attach-signature extract-data extract-signature remove-signature verify"
 
     timestamps="http://timestamp.digicert.com
         http://time.certum.pl
@@ -43,6 +43,10 @@ _comp_cmd_osslsigncode()
             -h | -require-leaf-hash)
                 COMPREPLY=($(compgen -W 'md5 sha1 sha2 sha256 sha384 sha512' \
                     -- "$cur"))
+                return
+                ;;
+            --pe-digest)
+                COMPREPLY=($(compgen -W 'windows uefi' -- "$cur"))
                 return
                 ;;
             -jp)
