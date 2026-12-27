@@ -24,6 +24,9 @@
   incorrect rejection of valid chains that link to sector 0
 - added `--pe-digest uefi` to sign and verify PE images with section gaps
   compatibly with sbsigntools; Windows hashing remains the default
+- added the "-skip-verify" option to attach-signature to skip the Authenticode
+  verification pass of a PE output file whose digest was already verified
+  while writing it
 
 ### 2.16 (2026.11.13)
 
