@@ -91,6 +91,7 @@ static uint32_t pe_checksum_fold(uint64_t sum, uint32_t offset);
 static int pe_cert_table_size(FILE_FORMAT_CTX *ctx, int len, uint32_t *size);
 static uint32_t pe_calc_realchecksum(FILE_FORMAT_CTX *ctx);
 static int pe_modify_header(FILE_FORMAT_CTX *ctx, BIO *writer, BIO *outdata);
+static int pe_hash_image(FILE_FORMAT_CTX *ctx, BIO *hash, int align);
 static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md, int align);
 static int pkcs7_get_page_hash(PKCS7 *p7, u_char **ph, int *phlen, int *phtype);
 static int pe_page_hash_get(u_char **ph, int *phlen, int *phtype, SpcAttributeTypeAndOptionalValue *obj);
@@ -356,7 +357,7 @@ static int pe_remove_pkcs7(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
 }
 
 /*
- * Prepare the output image and, in Windows mode, hash it as it is written.
+ * Prepare the output image and populate the digest BIO with its image digest.
  * [in, out] ctx: structure holds input and output data
  * [out] hash: message digest BIO
  * [out] outdata: outdata file BIO
@@ -364,8 +365,8 @@ static int pe_remove_pkcs7(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
  */
 static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
 {
-    /* In UEFI mode, hashing is separate from the file-order copy. */
-    BIO *writer = ctx->options->pe_digest == PE_DIGEST_UEFI ? outdata : hash;
+    int uefi = ctx->options->pe_digest == PE_DIGEST_UEFI;
+    BIO *writer = uefi ? outdata : hash;
 
     if (ctx->pe_ctx->sigpos > 0) {
         /* Strip current signature */
@@ -374,6 +375,23 @@ static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
     if (!pe_modify_header(ctx, writer, outdata)) {
         fprintf(stderr, "Unable to modify file header\n");
         return 0; /* FAILED */
+    }
+    if (uefi) {
+        BIO *sink = BIO_new(BIO_s_null());
+        BIO *next;
+        int ok;
+
+        if (!sink)
+            return 0; /* FAILED */
+        /* Hash in UEFI section order without writing those bytes to the file. */
+        next = BIO_pop(hash);
+        BIO_push(hash, sink);
+        ok = pe_hash_image(ctx, hash, 1);
+        BIO_pop(hash);
+        BIO_push(hash, next);
+        BIO_free(sink);
+        if (!ok)
+            return 0; /* FAILED */
     }
     return 1; /* OK */
 }
@@ -387,7 +405,6 @@ static int pe_process_data(FILE_FORMAT_CTX *ctx, BIO *hash, BIO *outdata)
 static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash)
 {
     ASN1_OCTET_STRING *content;
-    BIO *bhash = hash;
     PKCS7 *p7 = pkcs7_create(ctx);
 
     if (!p7) {
@@ -399,16 +416,7 @@ static PKCS7 *pe_pkcs7_signature_new(FILE_FORMAT_CTX *ctx, BIO *hash)
         PKCS7_free(p7);
         return NULL; /* FAILED */
     }
-    if (ctx->options->pe_digest == PE_DIGEST_UEFI) {
-        bhash = pe_digest_calc_bio(ctx, ctx->options->md, 1);
-        if (!bhash) {
-            PKCS7_free(p7);
-            return NULL; /* FAILED */
-        }
-    }
-    content = spc_indirect_data_content_get(bhash, ctx);
-    if (bhash != hash)
-        BIO_free_all(bhash);
+    content = spc_indirect_data_content_get(hash, ctx);
     if (!content) {
         fprintf(stderr, "Failed to get spcIndirectDataContent\n");
         PKCS7_free(p7);
@@ -918,6 +926,35 @@ cleanup:
 }
 
 /*
+ * Feed a signed or unsigned PE image to a caller-supplied digest BIO.
+ * [in] ctx: structure holds input and output data
+ * [out] hash: initialized message digest BIO with a null sink
+ * [in] align: include zero padding up to the next certificate table boundary
+ * [returns] 0 on error or 1 on success
+ */
+static int pe_hash_image(FILE_FORMAT_CTX *ctx, BIO *hash, int align)
+{
+    static const char zeros[8] = {0};
+    char *indata = ctx->options->indata;
+    uint32_t checksum = ctx->pe_ctx->header_size + 88;
+    uint32_t certdir = ctx->pe_ctx->header_size + 152 + ctx->pe_ctx->pe32plus * 16;
+    /* Use the mapped extent, not the output size (which can include padding). */
+    uint32_t fileend = ctx->pe_ctx->sigpos ? ctx->pe_ctx->sigpos : ctx->pe_ctx->filesize;
+    int pad = align ? (int)pe_alignment_padding(fileend) : 0;
+
+    if (!bio_hash_data(hash, indata, 0, checksum)
+        || !bio_hash_data(hash, indata, checksum + 4, certdir)
+        || !(ctx->options->pe_digest == PE_DIGEST_UEFI
+            ? pe_hash_uefi(ctx, hash, certdir + 8, fileend)
+            : bio_hash_data(hash, indata, certdir + 8, fileend))
+        || (pad && BIO_write(hash, zeros, pad) != pad)) {
+        fprintf(stderr, "Unable to calculate digest\n");
+        return 0; /* FAILED */
+    }
+    return 1; /* OK */
+}
+
+/*
  * Compute a message digest value of a signed or unsigned PE file.
  * [in] ctx: structure holds input and output data
  * [in] md: message digest algorithm
@@ -926,11 +963,6 @@ cleanup:
  */
 static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md, int align)
 {
-    char *indata = ctx->options->indata;
-    uint32_t checksum = ctx->pe_ctx->header_size + 88;
-    uint32_t certdir = ctx->pe_ctx->header_size + 152 + ctx->pe_ctx->pe32plus * 16;
-    /* Use the mapped extent, not the output size (which can include padding). */
-    uint32_t fileend = ctx->pe_ctx->sigpos ? ctx->pe_ctx->sigpos : ctx->pe_ctx->filesize;
     BIO *sink, *bhash = BIO_new(BIO_f_md());
 
 #if defined(__GNUC__)
@@ -952,23 +984,9 @@ static BIO *pe_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md, int align
     }
     BIO_push(bhash, sink);
 
-    if (!bio_hash_data(bhash, indata, 0, checksum)
-        || !bio_hash_data(bhash, indata, checksum + 4, certdir)
-        || !(ctx->options->pe_digest == PE_DIGEST_UEFI
-            ? pe_hash_uefi(ctx, bhash, certdir + 8, fileend)
-            : bio_hash_data(bhash, indata, certdir + 8, fileend))) {
-        fprintf(stderr, "Unable to calculate digest\n");
+    if (!pe_hash_image(ctx, bhash, align)) {
         BIO_free_all(bhash);
-        return 0;  /* FAILED */
-    }
-    if (align) {
-        static const char pad[8] = {0};
-        int len = (int)pe_alignment_padding(fileend);
-
-        if (len && BIO_write(bhash, pad, len) != len) {
-            BIO_free_all(bhash);
-            return 0; /* FAILED */
-        }
+        return NULL; /* FAILED */
     }
     return bhash;
 }
