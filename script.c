@@ -105,6 +105,8 @@ static BIO *script_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md);
 static int script_digest_convert(BIO *hash, FILE_FORMAT_CTX *ctx, size_t len);
 static int script_write_bio(BIO *data, char *indata, size_t len);
 static int script_check_file(FILE_FORMAT_CTX *ctx);
+static int script_base64_get(const SCRIPT_COMMENT *comment, const char *data, size_t len,
+    char *base64, size_t *base64_len);
 
 /*
  * Allocate and return a script file format context.
@@ -320,17 +322,10 @@ static PKCS7 *script_pkcs7_extract(FILE_FORMAT_CTX *ctx)
     const char *signature_data = ctx->options->indata + ctx->script_ctx->sigpos;
     size_t signature_len = ctx->script_ctx->fileend - ctx->script_ctx->sigpos;
     size_t base64_len;
-    char *ptr;
     BIO *bio_mem, *bio_b64 = NULL;
     char *base64_data = NULL;
     char *clean_base64 = NULL;
     size_t clean_base64_len = 0;
-    const char *open_tag = ctx->script_ctx->comment_text->open;
-    const char *close_tag = ctx->script_ctx->comment_text->close;
-    size_t open_tag_len = strlen(open_tag);
-    size_t close_tag_len = strlen(close_tag);
-    size_t header_len = strlen(ctx->script_ctx->comment_text->header);
-    size_t footer_len = strlen(ctx->script_ctx->comment_text->footer);
     PKCS7 *retval = NULL;
 
     if (!script_check_file(ctx)) {
@@ -344,6 +339,11 @@ static PKCS7 *script_pkcs7_extract(FILE_FORMAT_CTX *ctx)
             return NULL; /* memory allocation failed */
         memcpy(base64_data, signature_data, base64_len);
     } else {
+        /* a trailing byte is not converted, so it would not be checked */
+        if (signature_len % 2) {
+            fprintf(stderr, "Malformed signature block\n");
+            return NULL; /* FAILED */
+        }
         base64_len = utf16_to_utf8((const void *)signature_data,
             signature_len, &base64_data);
         if (!base64_data)
@@ -358,48 +358,10 @@ static PKCS7 *script_pkcs7_extract(FILE_FORMAT_CTX *ctx)
     }
 
     /* copy clean Base64 data */
-    for (ptr = base64_data;;) {
-        /* find the opening tag */
-        for(;;) {
-            if (ptr + open_tag_len >= base64_data + base64_len) {
-                fprintf(stderr, "Signature line too long\n");
-                goto cleanup;
-            }
-            if (!memcmp(ptr, open_tag, (size_t)open_tag_len)) {
-                ptr += open_tag_len;
-                break;
-            }
-            ptr++;
-        }
-        /* process header and footer */
-        if (ptr + header_len < base64_data + base64_len &&
-                !memcmp(ptr, ctx->script_ctx->comment_text->header, header_len))
-            ptr += header_len;
-        if (ptr + footer_len <= base64_data + base64_len &&
-                !memcmp(ptr, ctx->script_ctx->comment_text->footer, footer_len))
-            break; /* success */
-
-        /* copy until the closing tag */
-        for(;;) {
-            if (ptr + close_tag_len >= base64_data + base64_len) {
-                fprintf(stderr, "Signature line too long\n");
-                goto cleanup;
-            }
-            if (close_tag_len) {
-                if (!memcmp(ptr, close_tag, (size_t)close_tag_len)) {
-                    ptr += close_tag_len;
-                    break;
-                }
-            }
-            if (*ptr == '\r') {
-                ptr++;
-            } else if (*ptr == '\n') {
-                ptr++;
-                break;
-            } else {
-                clean_base64[clean_base64_len++] = *ptr++;
-            }
-        }
+    if (!script_base64_get(ctx->script_ctx->comment_text,
+            base64_data, base64_len, clean_base64, &clean_base64_len)) {
+        fprintf(stderr, "Malformed signature block\n");
+        goto cleanup;
     }
 
     /* BIO_new_mem_buf() takes an int length */
@@ -940,6 +902,93 @@ static int script_check_file(FILE_FORMAT_CTX *ctx)
     }
 
     return 1; /* OK */
+}
+
+/*
+ * Check if a text of a known length matches a NUL-terminated string.
+ * [returns] 1 if the text matches, or 0 otherwise
+ */
+static int text_equal(const char *text, size_t len, const char *str)
+{
+    return len == strlen(str) && !memcmp(text, str, len);
+}
+
+/*
+ * Check if a character is in the Base64 alphabet, including padding.
+ * [returns] 1 for a Base64 character, or 0 otherwise
+ */
+static int is_base64_char(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+        || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+}
+
+/*
+ * Collect the Base64 data of a signature block.
+ * The signature digest does not cover the signature block, so the block may
+ * contain nothing else: only the header line, lines of Base64 data, and the
+ * footer line, each a single comment, and then only line terminators.
+ * Lines end with CRLF or LF.
+ * [in] comment: comment style of the script format
+ * [in] data: UTF-8 signature block, starting with the line terminator
+ *     of the preceding line, if any
+ * [in] len: signature block length
+ * [out] base64: buffer for Base64 data, at least len bytes long
+ * [out] base64_len: Base64 data length
+ * [returns] 0 on error or 1 on success
+ */
+static int script_base64_get(const SCRIPT_COMMENT *comment, const char *data, size_t len,
+    char *base64, size_t *base64_len)
+{
+    const char *end = data + len;
+    size_t open_len = strlen(comment->open);
+    size_t close_len = strlen(comment->close);
+    int header = 1;
+
+    *base64_len = 0;
+    /* skip the line terminator of the line preceding the header */
+    if (end - data >= 2 && data[0] == '\r' && data[1] == '\n')
+        data += 2;
+    else if (end - data >= 1 && data[0] == '\n')
+        data++;
+
+    for (;;) {
+        const char *eol = memchr(data, '\n', (size_t)(end - data));
+        const char *line_end = eol ? eol : end;
+        const char *text;
+        size_t text_len, i;
+
+        if (line_end > data && line_end[-1] == '\r')
+            line_end--;
+        if ((size_t)(line_end - data) < open_len + close_len
+                || memcmp(data, comment->open, open_len)
+                || memcmp(line_end - close_len, comment->close, close_len))
+            return 0; /* FAILED, not a signature comment */
+        text = data + open_len;
+        text_len = (size_t)(line_end - text) - close_len;
+
+        if (header) {
+            if (!text_equal(text, text_len, comment->header))
+                return 0; /* FAILED, no header */
+            header = 0;
+        } else if (text_equal(text, text_len, comment->footer)) {
+            for (; line_end < end; line_end++)
+                if (*line_end != '\r' && *line_end != '\n')
+                    return 0; /* FAILED, data after the footer */
+            return 1; /* OK */
+        } else {
+            if (text_len == 0)
+                return 0; /* FAILED, no Base64 data */
+            for (i = 0; i < text_len; i++)
+                if (!is_base64_char(text[i]))
+                    return 0; /* FAILED, not Base64 data */
+            memcpy(base64 + *base64_len, text, text_len);
+            *base64_len += text_len;
+        }
+        if (!eol)
+            return 0; /* FAILED, no footer */
+        data = eol + 1;
+    }
 }
 
 /*
