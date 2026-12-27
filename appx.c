@@ -468,9 +468,12 @@ static int appx_verify_digests(FILE_FORMAT_CTX *ctx, PKCS7 *p7)
     SpcIndirectDataContent *idc;
     BIO *hashes;
 
+    /* without APPX hashes, the signature does not sign this file */
     idc = pkcs7_get_indirect_data_content(p7);
-    if (!idc)
-        return 1; /* OK - no SpcIndirectDataContent */
+    if (!idc) {
+        fprintf(stderr, "Failed to decode SpcIndirectDataContent\n");
+        return 0; /* FAILED */
+    }
 
     if (!appx_extract_hashes(ctx, idc)) {
         fprintf(stderr, "Failed to extract hashes from the signature\n");
