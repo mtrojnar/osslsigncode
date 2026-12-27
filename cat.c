@@ -112,16 +112,34 @@ static FILE_FORMAT_CTX *cat_ctx_new(GLOBAL_OPTIONS *options, BIO *hash, BIO *out
 }
 
 /*
- * ContentInfo value is the inner content of pkcs7-signedData.
- * An extra verification is not necessary when a content type data
- * is the inner content of the signed-data type.
+ * Check that a signature signs the content of the CAT file.
+ * The primary signature carries the content itself, so it always matches.
+ * A nested signature carries its own content, which may be unrelated, so
+ * it only counts as a signature of this file if both contents are identical.
+ * [in] ctx: structure holds input and output data
+ * [in] p7: PKCS#7 signature
+ * [returns] 0 on error or 1 on success
  */
 static int cat_verify_digests(FILE_FORMAT_CTX *ctx, PKCS7 *p7)
 {
-    /* squash unused parameter warnings */
-    (void)ctx;
-    (void)p7;
-    return 1; /* OK */
+    PKCS7 *cat_p7 = ctx->cat_ctx->p7;
+    u_char *cat_der = NULL, *sig_der = NULL;
+    int cat_len, sig_len, ret = 0;
+
+    if (!p7 || !PKCS7_type_is_signed(p7) || !p7->d.sign || !p7->d.sign->contents
+        || !cat_p7->d.sign || !cat_p7->d.sign->contents) {
+        fprintf(stderr, "Failed to get content\n");
+        return 0; /* FAILED */
+    }
+    cat_len = i2d_PKCS7(cat_p7->d.sign->contents, &cat_der);
+    sig_len = i2d_PKCS7(p7->d.sign->contents, &sig_der);
+    if (cat_len > 0 && cat_len == sig_len && !memcmp(cat_der, sig_der, (size_t)cat_len))
+        ret = 1; /* OK */
+    else
+        fprintf(stderr, "Signature content does not match the catalog file content\n");
+    OPENSSL_free(cat_der);
+    OPENSSL_free(sig_der);
+    return ret;
 }
 
 /*
