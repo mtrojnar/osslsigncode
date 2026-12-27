@@ -54,6 +54,17 @@ def check(exe: Path, src: Path, certs: Path, work: Path) -> None:
     run("attach-signature", *md, *uefi, "-sigin", signature, "-in", image, "-out", attached)
     run("verify", *trust, *uefi, "-in", attached)
 
+    skipped = work / "attached_skip_verify.exe"
+    result = subprocess.run(
+        [exe, "attach-signature", *uefi, "-skip-verify", "-sigin", signature,
+         "-in", image, "-out", skipped],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    if "Number of verified signatures:" in result.stdout:
+        raise ValueError("UEFI attachment with -skip-verify read back the output file")
+    run("verify", *trust, *uefi, "-in", skipped)
+
 
 def main() -> None:
     """Run the test with CTest's generated signing credentials."""
