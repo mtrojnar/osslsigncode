@@ -52,6 +52,7 @@ const SCRIPT_COMMENT comment_text[] = {
 struct script_ctx_st {
     const SCRIPT_COMMENT *comment_text;
     int utf;
+    int ansi; /* read by Windows in the ANSI code page rather than as UTF-8 */
     int has_signature;
     uint32_t sigpos;
     uint32_t fileend; /* logical end; may exclude an existing signature */
@@ -59,6 +60,9 @@ struct script_ctx_st {
 };
 
 #define LINE_MAX_LEN 100
+
+/* Windows looks for UTF-8 only in the first bytes of a script without a BOM */
+#define UTF8_PROBE_LEN 32
 
 /* FILE_FORMAT method prototypes */
 static FILE_FORMAT_CTX *script_ctx_new(GLOBAL_OPTIONS *options, BIO *hash, BIO *outdata);
@@ -99,6 +103,8 @@ FILE_FORMAT file_format_script = {
 static SCRIPT_CTX *script_ctx_get(char *indata, uint32_t filesize, const SCRIPT_COMMENT *comment, int utf);
 static int write_commented(FILE_FORMAT_CTX *ctx, BIO *outdata, const char *data, size_t length);
 static int write_in_encoding(FILE_FORMAT_CTX *ctx, BIO *outdata, const char *line, size_t length);
+static int script_is_ansi(const char *data, size_t len);
+static size_t ansi_to_utf16(const char *data, size_t len, uint16_t **out_utf16);
 static size_t utf8_to_utf16(const char *data, size_t len, uint16_t **out_utf16);
 static size_t utf16_to_utf8(const uint16_t *data, size_t len, char **out_utf8);
 static BIO *script_digest_calc_bio(FILE_FORMAT_CTX *ctx, const EVP_MD *md);
@@ -155,6 +161,9 @@ static FILE_FORMAT_CTX *script_ctx_new(GLOBAL_OPTIONS *options, BIO *hash, BIO *
         unmap_file(options->indata, filesize);
         return NULL; /* FAILED */
     }
+    /* JavaScript files are not handled by the PowerShell SIP */
+    script_ctx->ansi = utf == 8 && fmt->comment != comment_js &&
+        script_is_ansi(options->indata, filesize);
 
     /* initialize file format context */
     ctx = OPENSSL_malloc(sizeof(FILE_FORMAT_CTX));
@@ -711,6 +720,70 @@ static int write_in_encoding(FILE_FORMAT_CTX *ctx, BIO *outdata, const char *lin
     return 1; /* OK */
 }
 
+/*
+ * Check how Windows reads a script that is not UTF-16.
+ * Without a byte order mark, it is read as UTF-8 only if its first 32 bytes are
+ * valid UTF-8 and include a multibyte character. A character that continues
+ * past these bytes is not valid. Any other script is read in the ANSI code page.
+ * [in] data: script file data
+ * [in] len: script file length
+ * [returns] 1 for the ANSI code page or 0 for UTF-8
+ */
+static int script_is_ansi(const char *data, size_t len)
+{
+    static const u_char utf8_bom[] = {0xef, 0xbb, 0xbf};
+    int multibyte = 0;
+
+    if (len >= sizeof utf8_bom && !memcmp(data, utf8_bom, sizeof utf8_bom))
+        return 0; /* UTF-8 */
+    if (len > UTF8_PROBE_LEN)
+        len = UTF8_PROBE_LEN;
+    while (len > 0) {
+        uint32_t rune;
+        const char *next = utf8DecodeRune(data, len, &rune);
+        size_t rune_len = (size_t)(next - data);
+
+        if (rune_len > 1)
+            multibyte = 1;
+        else if ((u_char)*data >= 0x80)
+            return 1; /* invalid UTF-8 sequence */
+        data = next;
+        len -= rune_len;
+    }
+    return !multibyte;
+}
+
+/* convert len bytes of Windows-1252 to UTF-16
+ * return the number of output bytes
+ * *out_utf16 is NULL for empty input, or if the conversion failed
+ */
+static size_t ansi_to_utf16(const char *data, size_t len, uint16_t **out_utf16)
+{
+    /* characters 0x80 to 0x9f, the other ones have the same code in Unicode */
+    static const uint16_t cp1252[] = {
+        0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+        0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
+        0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178
+    };
+    size_t i;
+
+    *out_utf16 = NULL;
+    /* the size in bytes can overflow a 32-bit size_t */
+    if (len == 0 || len > SIZE_MAX / sizeof(uint16_t))
+        return 0;
+    *out_utf16 = OPENSSL_malloc(len * sizeof(uint16_t));
+    if (!*out_utf16)
+        return 0; /* memory allocation failed */
+
+    for (i = 0; i < len; i++) {
+        u_char c = (u_char)data[i];
+
+        (*out_utf16)[i] = c >= 0x80 && c <= 0x9f ? cp1252[c - 0x80] : c;
+    }
+    return len * sizeof(uint16_t);
+}
+
 /* convert len bytes of UTF-8 to UTF-16
  * return the number of output bytes
  * *out_utf16 is NULL for empty input, or if the conversion failed
@@ -845,8 +918,9 @@ static int script_digest_convert(BIO *hash, FILE_FORMAT_CTX *ctx, size_t len)
 {
     if (ctx->script_ctx->utf == 8) { /* need to convert to UTF-16 */
         uint16_t *utf16_data = NULL;
-        size_t utf16_len = utf8_to_utf16(ctx->options->indata,
-            len, &utf16_data);
+        size_t utf16_len = ctx->script_ctx->ansi ?
+            ansi_to_utf16(ctx->options->indata, len, &utf16_data) :
+            utf8_to_utf16(ctx->options->indata, len, &utf16_data);
 
         /* a failed conversion must not yield a digest of no data */
         if (len > 0 && !utf16_data)

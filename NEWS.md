@@ -2,6 +2,10 @@
 
 ### 2.18 (unreleased)
 
+- fixed the digest of scripts with non-ASCII characters and without a byte
+  order mark, which are read by Windows in the ANSI code page (Windows-1252
+  is assumed) unless UTF-8 is detected in their first 32 bytes
+
 ### 2.17 (2026.12.27)
 
 **Security fixes**
