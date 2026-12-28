@@ -112,6 +112,14 @@ metadata as well as file content.  Detached-signing workflows and any later
 re-signing or nesting operations must use a mode consistent with the MSI
 file's existing signature structure.
 
+Script files without a byte order mark are hashed the way Windows reads them.
+A script is read as UTF-8 if its first 32 bytes are valid UTF-8 with at least
+one non-ASCII character, and in the ANSI code page of the system otherwise.
+The code page is assumed to be Windows-1252.  Save a script with non-ASCII
+characters as UTF-8 with a byte order mark to make its signature independent
+of the code page.  This does not apply to `.js` files, which are always read
+as UTF-8 or UTF-16.
+
 # COMMANDS
 
 ## `sign`

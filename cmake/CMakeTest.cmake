@@ -50,6 +50,7 @@ if(Python3_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pe_checksum.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_attach.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_msi_tree.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_script_encoding.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/start_server.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/exec.py"
             DESTINATION "${TEST_DIR}/")
@@ -334,6 +335,15 @@ if(Python3_FOUND AND NOT cryptography_error)
         ${OSSLSIGNCODE} "${FILES}/unsigned.exe" "${CERTS}")
     set_tests_properties("pe_uefi_digest" PROPERTIES DEPENDS "start_server")
     list(APPEND ALL_TESTS "pe_uefi_digest")
+
+
+### Script encodings ###
+
+    add_test(NAME "script_encoding"
+        COMMAND ${Python3_EXECUTABLE} "${TEST_DIR}/check_script_encoding.py"
+        ${OSSLSIGNCODE} "${CERTS}")
+    set_tests_properties("script_encoding" PROPERTIES DEPENDS "start_server")
+    list(APPEND ALL_TESTS "script_encoding")
 
 
 ### MSI storages ###
